@@ -1,0 +1,66 @@
+feature,area,priority,original,clone,notes
+Perintah teks DSL (script modeling),sculpta-core,must,yes,yes,MVP tahap 1
+Named faces/groups,sculpta-core,must,yes,yes,grup per objek di OBJ/GLB
+Cek lubang/manifold tiap langkah,sculpta-core,must,yes,yes,audit edge + laporan
+Tolak langkah yang merusak mesh,sculpta-core,must,yes,yes,rollback otomatis + error; undo/redo riwayat
+Primitif box/cylinder/sphere/cone/plane/torus,modeling,must,yes,yes,MVP
+Transform translate/rotate/scale,modeling,must,yes,yes,MVP
+Duplicate objek,modeling,must,yes,yes,MVP
+Boolean union/difference/intersect,modeling,must,yes,yes,"BSP CSG koplanar diperbaiki; opsi `exact` klasifikasi orient3d rasional i128 eksak (dinding 1e-9 bertahan volume persis, fallback terlaporkan); titik potong tetap f64, bukan CSG eksak penuh"
+Export OBJ+MTL,io,must,yes,yes,MVP
+Export STL binary,io,must,yes,yes,MVP
+Export GLB,io,must,yes,yes,MVP; material warna dasar
+Volume + bounding box + statistik mesh,sculpta-core,must,yes,yes,MVP
+Warna/material dasar per objek,material,must,yes,yes,MVP
+Extrude/inset/bevel,modeling,must,yes,yes,"region sumbu + seleksi face bebas (face 0,1,2 / group nama); bevel segments>=2 profil busur sejati, 1=chamfer"
+Loop cut/knife/subdivide manual,modeling,should,yes,yes,"tahap 2; loopcut bidang sumbu, knife bidang bebas, subdivide linear"
+Mirror modifier,modifier,must,yes,yes,tahap 2; bidang temu dibersihkan
+Array modifier,modifier,must,yes,yes,tahap 2; offset linear
+Subdivision surface modifier,modifier,must,yes,yes,Catmull-Clark sejati (quad direkonstruksi dari segitiga koplanar; default) + Loop lama via opsi loop; kubus CC menyusut sesuai aturan standar
+Solidify/screw/displace modifier,modifier,should,yes,yes,tahap 2; displace prosedural sinus
+Kurva Bezier + bevel kurva,modeling,should,yes,yes,tahap 2; tabung bevel penampang lingkaran
+Teks 3D,modeling,could,yes,yes,"font piksel+stroke+TTF asli; textttfshape GSUB ligature asli font + GPOS PairPos fmt1/2 + fallback kern (terverifikasi fontTools DejaVu/Liberation); tanpa script/bahasa & skrip kompleks, CFF/OTF ditolak"
+Import OBJ/STL/GLB,io,must,yes,yes,"tahap 2; OBJ+MTL+UV, STL binary/ASCII, GLB transform+material+UV"
+UV unwrap dasar,uv,must,yes,yes,"tahap 2; box projection & planar, ikut export OBJ/GLB"
+UV editor,uv,should,yes,partial,"UV per-corner seam (face_uvs; uv box atlas 6 muka, uvpack island seam, paintbrush per-corner, export/import OBJ/GLB/USDA faceVarying/FBX per-corner, render memakai face_uvs); uvtransform/uvcheck/uvpack versi teks, bukan GUI"
+Texture painting,material,should,yes,partial,paint region + paintbrush ruang UV per-corner + paint3d titik permukaan (vertex color); bukan brush GUI
+Material PBR (roughness/metallic),material,must,yes,yes,"tahap 3; BRDF GGX, emisi, ikut export/import GLB metallicRoughness + MTL Pr/Pm/Ke"
+Shader node graph,material,should,yes,yes,"tahap 6; node principled/diffuse/glossy/emission/mix/fresnel/noise/checker/ramp/bump/color versi teks, dievaluasi raster+path tracer; shadergroup save/apply/list memakai ulang graph antar objek; bukan editor GUI/group bersarang"
+Render raster preview PNG,render,must,yes,yes,"tahap 3; z-buffer, shading per piksel, supersampling AA, PNG encoder sendiri (deflate)"
+Kamera + lampu (point/sun/spot),render,must,yes,yes,"tahap 3; kamera look-at+fov, lampu point/sun/spot dengan warna+energi"
+Shadow + ambient occlusion,render,should,yes,yes,"shadow map PCF (point=cube), resolusi shadow-size 256..4096; SSAO ao-radius bisa diatur"
+Path tracer (Cycles-like) CPU,render,should,yes,partial,"Monte Carlo BVH+NEE+GGX + MIS power heuristic lampu delta/emisi area (render ... mis on|off) + caustics photon 2 pantulan (caustic-bounces) + volumetrik heterogen + denoise AOV; CPU, emisi shader graph belum NEE, gather caustics belum MIS, tanpa OIDN/transmisi kaca"
+Render GPU wgpu,render,should,yes,partial,"crate opsional wgpu23+winit; headless render .sculpt ke PNG + turntable GPU PNG/GIF/MP4 + panel status terbukti SwiftShader; GPU/display sungguhan belum teruji, PBR/tekstur/bayangan tidak ikut headless"
+Viewport 3D interaktif (GUI),ui,should,yes,partial,"orbit/pan/zoom+keyboard+picking+gizmo; GUI desktop egui gaya sendiri Bahasa Indonesia (toolbar/panel objek/properti/timeline/konsol, semua aksi baris DSL) + screenshot headless egui-wgpu terbukti; jendela interaktif belum dibuka di display sungguhan"
+Keyframe animation,animasi,must,yes,yes,"tahap 4; loc/rot/scale delta dari rest mengelilingi centroid, easing linear/ease-in/out/in-out/bezier/constant, loop/pingpong"
+Kamera bergerak (animasi kamera: dolly/pan/orbit/zoom + keyframe),animasi,must,yes,yes,"tahap 4; preset cameraorbit/cameradolly/camerapan/camerazoom + keyframe camera loc/look/fov, look-at bisa bergerak"
+F-curve editor,animasi,should,yes,partial,dump/delete/ease/insert + copy antar target/offset + mirror antar frame versi teks; bukan GUI
+Rigging/armature + skinning,animasi,should,yes,yes,"tulang hierarki, weight region+smooth, pose rot+loc (boneloc), IK dua tulang (ik), linear blend skinning; GLB skins/joints"
+Shape keys,animasi,should,yes,yes,"tahap 4; basis + key snapshot, blend nilai statis/keyframe"
+Render animasi frame sequence,animasi,must,yes,yes,"renderanim PNG + GIF (encoder sendiri) + MP4 H.264 yuv420p via FFmpeg eksternal (renderanim ... mp4 path; error jelas bila ffmpeg tidak ada, PNG/GIF tetap ada)"
+Sculpt brush (draw/smooth/clay),sculpt,should,yes,yes,"7 brush + dyntopo subdivisi adaptif lokal (sculpt ... dyntopo <detail> [dyntopo-max n], manifold terjaga); tanpa collapse/flip/perataan topologi"
+Remesh voxel,modeling,should,yes,yes,"tahap 5; voxelisasi ray-parity + marching tetrahedra + las vertex; manifold tertutup, detail < voxel hilang, UV/cat hilang"
+Rigid body physics,simulasi,should,yes,yes,"tahap 5; gravitasi, lantai, restitusi/friction, tabrakan antar-bola pembatas, bake keyframe loc; tanpa rotasi tumbukan/CCD"
+Cloth simulation,simulasi,could,yes,partial,"Verlet+pin+angin+lantai/bola+self-collision; thickness <t> offset collision sejati selama sim (lantai/bola/antar-lapis); thicken bake manifold; kain mentah terbuka, kontak berbasis partikel"
+Soft body,simulasi,could,yes,partial,massa-pegas+tekanan+self-collision (sciter); thicken membuat kulit berongga manifold; self-collision belum sempurna
+Particle system,simulasi,should,yes,yes,"tahap 5; emitter+spread+emit span, gravitasi, umur, lantai+pantulan, render oktahedron kecil, bake shape key; tanpa gaya lain (vortex dll)"
+Fluid simulation,simulasi,could,yes,partial,"SPH + FLIP/PIC MAC grid sungguhan (fluid ... flip|pic [flip-cell x] [flip-ratio r], Poisson PCG, divergensi ~1e-6) + permukaan halus; rintangan hanya kotak domain, tanpa tegangan permukaan/solid mesh"
+Geometry nodes,procedural,should,yes,yes,"tahap 6; node input/distribute/grid/instance/transform/join/boolean/extrude versi teks, random deterministik seed; bukan editor GUI"
+Compositor node,render,could,yes,yes,render/grease/blur/glare/colorbalance/vignette/alphaover + chromakey (toleransi/feather/spill) + lensdistortion k1/k2; alpha sejati
+Video sequencer,video,could,yes,yes,"klip trim/duration, transisi fade/wipe/slide (seq transition), speed + speedramp (seq speed/speedramp), teks overlay, audio fade/volume via FFmpeg -> MP4; speed duplikasi frame, audio klip tidak ikut kecepatan"
+Grease pencil 2D,2d,could,yes,yes,"stroke+fill+frame-by-frame+layer+pressure + onion skin (grease render ... onion) + tween antar keyframe (grease anim ... tween, resample busur); korespondensi urutan stroke"
+Motion tracking,camera,could,yes,partial,"template matching + PnP + bundle adjustment + distorsi radial k1/k2 + robust Huber IRLS (bundle_solve ... distorsi huber <delta>); tanpa tangensial p1/p2/k3, focal tetap"
+USD import/export,io,should,yes,yes,"USDA mesh/material/kamera/animasi + references + variant set (terverifikasi Blender/pxr); USDC biner tidak feasible sesi ini, analisis replica/usdc-analysis.md, .usdc ditolak jelas"
+FBX import/export,io,could,yes,partial,"binary 7400 + tekstur Video/Texture tertanam + skinning Deformer/Cluster/BindPose + blendshape + easing cubic tangent + animasi objek/tulang; TERUJI Blender 4.5.17 (armature/shapekey/tekstur packed/action); animasi kamera belum, easing dibaca linear oleh importer Blender"
+Scripting API (Rust library),scripting,must,yes,yes,tahap 2; API publik terdokumentasi di lib.rs + modul ops/import
+Undo/redo riwayat langkah,sculpta-core,should,yes,yes,tahap 2; snapshot scene maks 100 langkah
+Pengukuran (jarak/sudut),modeling,could,yes,yes,tahap 2; distance/angle antar centroid objek
+Snap/grid/presisi satuan,modeling,should,yes,yes,"tahap 2; snap vertex, grid posisi/move, unit mm/cm/m"
+Koleksi/layer objek,scene,should,yes,yes,tahap 2; collection/hide/show/list
+Parenting hierarki objek,scene,should,yes,yes,"tahap 4; transform+animasi induk diikuti anak, siklus ditolak"
+Tekstur gambar PPM,material,should,yes,yes,"texture image PPM P6/P3 + PNG decoder sendiri (inflate dynamic/fixed/stored, unfilter, Adam7, palet/tRNS, 16-bit)"
+Env map prosedural logam (raster),render,should,yes,yes,"gradien langit/horizon/tanah + cakram matahari dari sun, dibaurkan roughness"
+Animasi GLB lengkap,io,should,yes,yes,"parenting/kamera/morph POSITION+NORMAL+TANGENT/weights/skinning multi-objek ber-skin + parenting (skin per objek, joint disjoint) + fov KHR_animation_pointer"
+Kode/aset/logo asli Sculpta-Blender,skip,skip,yes,skip,clean-room; tidak disalin
+Kompatibilitas .blend byte-identik,skip,skip,yes,skip,interoperabilitas via GLB/OBJ/USD
+Add-on pihak ketiga Blender,skip,skip,yes,skip,bukan bagian inti

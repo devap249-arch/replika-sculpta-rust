@@ -1,0 +1,4 @@
+# Contoh import: baca lagi hasil export tahap 2, lalu olah
+import podium out/tahap2-modeling.obj
+list
+check

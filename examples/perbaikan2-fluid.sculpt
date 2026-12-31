@@ -1,0 +1,11 @@
+# Fluid permukaan halus + cloth self-collision
+plane lantai 12 12
+color lantai 0.85 0.85 0.85
+fluid air count 400 at 0 0 1.6 size 1.8 1.8 1.8 bounds 2.6 2.6 floor 0 surface frames 1 36
+color air 0.15 0.45 0.95
+material air roughness 0.15
+cloth kain 3 2.4 14 10 at -2.8 0 3.2 pin top wind 1.2 0 0 floor 0 frames 1 36
+color kain 0.9 0.35 0.25
+camera 6 -7.5 4 look 0 0 0.8 fov 45
+light sun -0.5 0.25 -1 energy 3.5
+renderanim out/perbaikan2-fluid 1 36 640 480 aa 2 fps 24 mp4 out/perbaikan2-fluid.mp4

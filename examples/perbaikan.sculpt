@@ -1,0 +1,35 @@
+# Perbaikan kekurangan tahap 1-4: pembuktian visual.
+# Kiri: kubus subdivision Catmull-Clark. Tengah: kubus bevel busur.
+# Kanan: bola emas (env map raster). Bawah: teks stroke.
+plane lantai 18 12 at 0 0 -1.2
+color lantai 0.3 0.3 0.36
+texture lantai checker 1 0.18 0.18 0.22
+material lantai roughness 0.9
+
+box cc 2 2 2 at -3.4 0 0
+subdivision cc 3 cc
+color cc 0.3 0.55 0.95
+material cc roughness 0.35
+
+box busur 2 2 2 at 0 0 0
+bevel busur 0.35 6
+color busur 0.9 0.4 0.25
+material busur roughness 0.3
+
+sphere emas 1.15 48 24 at 3.4 0 0.1
+color emas 1 0.75 0.25
+material emas roughness 0.12 metallic 1
+
+textstroke papan 0.9 0.25 SCULPTA
+move papan 0 -2.4 -0.65
+color papan 0.95 0.85 0.3
+material papan roughness 0.4 metallic 0.6
+
+camera 0 -11 4.5 look 0 0 -0.2 fov 45
+light sun -0.45 0.35 -1 energy 3
+light point -4 -3 5 energy 40 color 1 0.9 0.8
+background 0.05 0.06 0.1
+render out/perbaikan-raster.png raster 960 720 aa 2 shadow-size 2048 ao-radius 0.7
+render out/perbaikan-pathtrace-noise.png pathtrace 640 480 samples 12
+render out/perbaikan-denoise.png pathtrace 640 480 samples 12 denoise 1.0
+check

@@ -1,0 +1,32 @@
+# Perbaikan kekurangan 2: volumetrik, alpha sejati, paintbrush,
+# grease layer+pressure, USD animasi, FBX binary.
+plane lantai 14 14
+color lantai 0.85 0.85 0.85
+sphere bola 1.1 at -1.4 0 1.1
+color bola 1 0.8 0.3
+material bola roughness 0.08 metallic 1
+box kotak 1.6 1.6 1.6 at 1.6 0 0.8
+color kotak 0.85 0.25 0.2
+subdivide kotak 2
+uv kotak box
+paintbrush kotak 0.5 0.5 0.35 0.1 0.3 1
+camera 6.5 -7 4.2 look 0 0 0.9 fov 45
+light sun -0.5 0.25 -1 energy 3.5
+volume 0.055 color 0.85 0.9 0.95 min -5 -5 0 max 5 5 4
+render out/perbaikan2-volume.png raster 800 600 aa 2
+render out/perbaikan2-alpha.png raster 800 600 aa 2 alpha
+volume off
+render out/perbaikan2-pathtrace.png pathtrace 640 480 samples 16 denoise
+textttf judul /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf 0.9 0.18 SCULPTA
+move judul -2.6 2.2 0
+color judul 0.15 0.35 0.9
+texture kotak image out/perbaikan2-alpha.png 1
+grease stroke layer 0 color 1 0.3 0.2 width 14 points 0.08 0.85 0.5 0.72 0.92 0.85
+grease stroke layer 1 color 0.2 0.5 1 width 12 pressure 0.3 1.6 0.3 points 0.08 0.88 0.5 0.75 0.92 0.88
+grease render out/perbaikan2-grease.png width 800 height 600 over
+anim range 1 25 fps 24
+keyframe kotak 1 loc 0 0 0
+keyframe kotak 25 loc 0 0 1.2
+fcurve kotak insert 13 loc 0 0 0.9
+exportusd out/perbaikan2-scene.usda
+exportfbx out/perbaikan2-scene.fbx binary

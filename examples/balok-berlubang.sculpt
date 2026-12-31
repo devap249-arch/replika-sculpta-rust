@@ -1,0 +1,6 @@
+# Contoh boolean: balok dilubangi silinder (difference)
+box balok 4 3 1.5
+color balok 0.2 0.5 0.85
+cylinder mata-bor 0.7 4 56
+difference balok-berlubang balok mata-bor
+check balok-berlubang

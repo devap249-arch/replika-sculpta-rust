@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/sculpta-core", "crates/sculpta-cli", "crates/sculpta-viewport", "crates/sculpta-gui"]
+# Viewport GUI opsional: hanya dibangun eksplisit (-p sculpta-viewport),
+# cargo test/build biasa tidak menarik dependensi GUI/GPU.
+default-members = ["crates/sculpta-core", "crates/sculpta-cli"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3

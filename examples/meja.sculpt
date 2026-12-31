@@ -1,0 +1,14 @@
+# Contoh: meja sederhana dari perintah teks
+box papan 4 2 0.2 at 0 0 1.9
+color papan 0.55 0.35 0.18
+cylinder kaki1 0.12 1.8 24 at -1.7 -0.8 0.9
+cylinder kaki2 0.12 1.8 24 at 1.7 -0.8 0.9
+cylinder kaki3 0.12 1.8 24 at -1.7 0.8 0.9
+cylinder kaki4 0.12 1.8 24 at 1.7 0.8 0.9
+color kaki1 0.25 0.25 0.28
+color kaki2 0.25 0.25 0.28
+color kaki3 0.25 0.25 0.28
+color kaki4 0.25 0.25 0.28
+sphere bola 0.45 40 20 at 0.8 0 2.45
+color bola 0.85 0.2 0.2
+check

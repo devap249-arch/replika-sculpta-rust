@@ -1,0 +1,49 @@
+# Contoh tahap 2: modeling lengkap dari perintah teks
+# Podium bertingkat: extrude + inset + bevel
+plane podium 6 6
+extrude podium 1
+inset podium 1
+extrude podium 0.8
+bevel podium 0.08 2
+color podium 0.35 0.4 0.55
+uv podium box
+collection podium Bangunan
+
+# Pilar: array + subdivision halus
+cylinder pilar 0.35 3 24 at -2.2 -2.2 3.3
+array pilar 2 4.4 0 0
+duplicate pilar pilar-belakang
+move pilar-belakang 0 4.4 0
+color pilar 0.85 0.8 0.7
+color pilar-belakang 0.85 0.8 0.7
+collection pilar Bangunan
+collection pilar-belakang Bangunan
+
+# Atap lengkung: kurva Bezier berbevel (tabung)
+curve lengkung -2.2 0 4.8 -2.2 0 6.4 2.2 0 6.4 2.2 0 4.8 40 0.22 12
+color lengkung 0.8 0.3 0.2
+collection lengkung Bangunan
+
+# Bola ornamen: displace + subdivision
+sphere bola 0.7 32 16 at 0 0 2.6
+displace bola 0.04 4
+subdivision bola 1
+color bola 0.9 0.7 0.2
+uv bola box
+collection bola Ornamen
+
+# Tangga: box di-array naik (mirror buat sisi lain)
+box anak-tangga 0.9 2 0.25 at 3.6 0 0.125
+array anak-tangga 4 0.45 0 0.25
+color anak-tangga 0.5 0.5 0.55
+collection anak-tangga Bangunan
+
+# Papan nama teks 3D
+text papan 0.9 0.25 SCULPTA
+move papan 0 -3.4 0.6
+color papan 0.15 0.6 0.35
+collection papan Ornamen
+
+distance podium bola
+list
+check

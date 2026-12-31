@@ -1,0 +1,40 @@
+# Contoh tahap 3: material PBR + lampu + kamera + render
+# Lantai checker prosedural
+plane lantai 16 16
+color lantai 0.62 0.62 0.65
+material lantai roughness 0.85
+uv lantai planar 0.25
+texture lantai checker 1 0.32 0.32 0.38
+
+# Bola emas: logam licin
+sphere emas 1 48 24 at -1.9 0.2 1
+color emas 1 0.71 0.29
+material emas roughness 0.15 metallic 1
+
+# Kotak merah kasar, atasnya dicat kuning (texture painting)
+box merah 1.7 1.7 1.7 at 1.5 0.5 0.85
+bevel merah 0.12 2
+color merah 0.8 0.15 0.12
+material merah roughness 0.85
+paint merah face top 0.95 0.8 0.2
+
+# Cincin biru semi-logam
+torus cincin 0.8 0.25 48 24
+rotate cincin 70 0 20
+move cincin 0.1 -1.9 1.35
+color cincin 0.2 0.5 0.9
+material cincin roughness 0.3 metallic 0.6
+
+# Panel emisi di belakang (kelihatan glow-nya di path tracer)
+box panel 4.5 0.15 0.5 at 0 3.2 2.6
+color panel 0.1 0.1 0.1
+material panel roughness 1 emission 2.5 1.6 0.8
+
+camera 6.8 -7.8 4.6 look 0 0 0.9 fov 45
+background 0.04 0.05 0.08
+light sun -0.45 0.35 -1 energy 3
+light point -4 -3 5 energy 40 color 1 0.9 0.8
+light spot 4 2 7 dir -0.4 -0.2 -1 angle 35 energy 120 color 0.8 0.9 1
+
+render out/tahap3-raster.png raster 960 720 aa 2
+render out/tahap3-pathtrace.png pathtrace 640 480 samples 48

@@ -1,0 +1,70 @@
+# Tahap 6: shader/geometry/compositor node, grease pencil,
+# video sequencer, motion tracking, USD/FBX.
+# Jalankan dari root proyek: ./target/release/sculpta run examples/tahap6-node.sculpt
+
+# --- geometry nodes: kota prosedural dari instance ---
+box tanah 7 7 0.2
+box gedung 0.5 0.5 1.6
+color gedung 0.35 0.45 0.7
+geonodes kota node t input tanah
+geonodes kota node titik grid 6 6 spacing 1.1 z 0.9
+geonodes kota node inst instance titik gedung scale 1 random 0.7 seed 3
+geonodes kota node gabung join t inst
+geonodes kota output gabung
+color kota 0.45 0.55 0.75
+material kota roughness 0.7
+hide tanah
+hide gedung
+
+# --- shader node graph: bola fresnel merah -> emas + bump ---
+sphere bola 1.1 36 24 at 0 0 1.6
+uv bola box
+shader bola node merah diffuse color 0.75 0.08 0.08 roughness 0.85
+shader bola node emas glossy color 1 0.78 0.25 roughness 0.18
+shader bola node fr fresnel ior 1.45
+shader bola node campur mix merah emas facnode fr
+shader bola node bump bump campur strength 0.6 scale 7
+shader bola output bump
+
+camera 6.5 -7.5 4.5 look 0 0 1.1 fov 45
+light sun -0.4 0.35 -1 energy 3
+light point -4 -3 6 energy 25 color 1 0.9 0.8
+background 0.04 0.05 0.09
+
+# --- grease pencil di atas render ---
+grease stroke color 1 0.85 0.2 width 5 points 0.08 0.88 0.35 0.82 0.62 0.88 0.92 0.82
+grease stroke color 1 1 1 width 4 fill points 0.86 0.08 0.94 0.08 0.94 0.16 0.86 0.16
+
+# --- compositor: render -> glare -> vignette -> alphaover grease ---
+comp node r render width 800 height 600
+comp node g glare r threshold 0.7 strength 0.7 radius 5
+comp node v vignette g strength 0.45
+comp node cb colorbalance v lift 0.01 gamma 1.05 gain 0.95
+comp node gp grease width 800 height 600
+comp node final alphaover cb gp opacity 0.95
+comp output final out/tahap6-comp.png
+
+# --- grease animasi frame-by-frame + tracking titik bergerak ---
+grease clear
+grease stroke frame 1 color 1 0.9 0.3 width 14 fill points 0.18 0.45 0.26 0.45 0.26 0.55 0.18 0.55
+grease stroke frame 2 color 1 0.9 0.3 width 14 fill points 0.28 0.45 0.36 0.45 0.36 0.55 0.28 0.55
+grease stroke frame 3 color 1 0.9 0.3 width 14 fill points 0.38 0.45 0.46 0.45 0.46 0.55 0.38 0.55
+grease stroke frame 4 color 1 0.9 0.3 width 14 fill points 0.48 0.45 0.56 0.45 0.56 0.55 0.48 0.55
+grease stroke frame 5 color 1 0.9 0.3 width 14 fill points 0.58 0.45 0.66 0.45 0.66 0.55 0.58 0.55
+grease stroke frame 6 color 1 0.9 0.3 width 14 fill points 0.68 0.45 0.76 0.45 0.76 0.55 0.68 0.55
+grease anim out/tahap6-grease-frame 1 6 width 640 height 480 fps 12 gif out/tahap6-grease.gif mp4 out/tahap6-grease.mp4 over
+trackpoint kotak 140 240
+track out/tahap6-grease-frame 1 6 ext png template 8 search 80
+
+# --- video sequencer: dua klip + crossfade + teks ---
+seq clip out/tahap6-grease-frame-%04d.png duration 0.5
+seq clip out/tahap6-grease-frame-%04d.png duration 0.5
+seq crossfade 0.2
+seq text TAHAP 6 SELESAI
+seq render out/tahap6-seq.mp4 fps 12 width 640 height 480
+
+# --- USD + FBX ---
+exportusd out/tahap6-scene.usda
+exportfbx out/tahap6-scene.fbx
+check kota
+check bola

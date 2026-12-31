@@ -1,0 +1,14 @@
+[package]
+name = "sculpta-gui"
+version = "0.1.0"
+edition = "2021"
+description = "GUI desktop gaya sendiri yang gampang (egui/eframe + wgpu) untuk replika Sculpta. Semua aksi lewat DSL inti yang sama. Tidak masuk default-members."
+
+# Sengaja tidak di default-members: cargo test/build biasa hanya
+# inti std + CLI. Bangun eksplisit: cargo run -p sculpta-gui
+[dependencies]
+sculpta-core = { path = "../sculpta-core" }
+sculpta-viewport = { path = "../sculpta-viewport" }
+eframe = { version = "0.29", features = ["wgpu"] }
+egui = "0.29"
+pollster = "0.4"

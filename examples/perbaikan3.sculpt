@@ -1,0 +1,99 @@
+# Perbaikan kekurangan 3: volumetrik heterogen noise 3D, denoise
+# AOV albedo+normal, caustics adaptif, thicken cloth, fluid skala
+# besar spatial-hash, uvpack, paint3d, fcurve copy/mirror,
+# shadergroup, bundle adjustment, TTF kern+ligature, USD animasi
+# material+kamera. Jalankan dari root proyek:
+#   ./target/release/sculpta run examples/perbaikan3.sculpt
+# (tanpa --out .glb: shape key fluid 25 frame membuat GLB >150 MB)
+plane lantai 14 14
+color lantai 0.85 0.85 0.85
+sphere bola 1.1 at -1.5 0 1.1
+color bola 1 0.8 0.3
+material bola roughness 0.08 metallic 1
+box kotak 1.6 1.6 1.6 at 1.7 0 0.8
+color kotak 0.85 0.25 0.2
+subdivide kotak 2
+uv kotak box 2
+uvpack kotak
+paint3d kotak 1.7 -0.8 1.6 0.9 0.1 0.3 1
+shader kotak node dasar principled color 0.85 0.25 0.2 roughness 0.35
+shader kotak output dasar
+shadergroup save merah kotak
+box kotak2 1.2 1.2 1.2 at 3.4 0.6 0.6
+shadergroup apply merah kotak2
+textttfkern judul /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf 0.9 0.18 AV fi fl
+move judul -3.9 -1.6 0
+color judul 0.15 0.35 0.9
+sphere cat 0.55 at 3.3 -1.7 0.55
+color cat 0.9 0.85 0.2
+subdivide cat 2
+paint3d cat 3.3 -2.25 0.9 0.65 0.1 0.3 1
+camera 6.5 -7.5 4.2 look 0 0 0.9 fov 45
+light sun -0.5 0.25 -1 energy 3.5
+# Volumetrik heterogen: densitas dimodulasi noise 3D (gumpalan).
+volume 0.07 color 0.8 0.88 0.95 min -5 -5 0 max 5 5 4 noise 0.9 1.4
+render out/perbaikan3-volume-noise.png raster 800 600 aa 2
+volume off
+# Path tracer + denoise berbasis AOV albedo+normal + caustics
+# photon lebih banyak radius adaptif.
+render out/perbaikan3-denoise-aov.png pathtrace 640 480 samples 12 denoise-aov caustics 24000
+# Animasi material + fcurve copy/mirror + kamera fov (GLB
+# KHR_animation_pointer + USD timeSamples).
+anim range 1 25 fps 24
+keyframe kotak 1 loc 0 0 0 color 0.85 0.25 0.2 roughness 0.6
+keyframe kotak 13 loc 0 0 0.7 color 0.2 0.4 0.9 roughness 0.25
+keyframe kotak 25 loc 0 0 0 color 0.85 0.25 0.2 roughness 0.6
+fcurve kotak copy kotak2 loc offset 0
+fcurve kotak2 mirror 1 25 loc
+keyframe camera 1 loc 6.5 -7.5 4.2 look 0 0 0.9 fov 50
+keyframe camera 25 loc 5.5 -7 3.8 look 0 0 1 fov 38
+exportusd out/perbaikan3-scene.usda
+# Bundle adjustment: 3 kamera, 8 titik, observasi sintetik eksak,
+# tebakan awal terganggu; rms harus turun tajam.
+bundle_point p0 -1.280 -0.550 0.440
+bundle_point p1 -0.380 -0.550 1.140
+bundle_point p2 0.520 -0.550 1.840
+bundle_point p3 1.420 -0.550 0.440
+bundle_point p4 -1.280 0.450 1.140
+bundle_point p5 -0.380 0.450 1.840
+bundle_point p6 0.520 0.450 0.440
+bundle_point p7 1.420 0.450 1.140
+bundle_cam 1 -4 -6 3 look 0 0 1
+bundle_cam 2 0.3 -6.6 4.3 look 0.1 0 0.9
+bundle_cam 3 3.6 -6.4 2.9 look -0.1 0.1 1.1
+bundle_obs 1 p0 216.23 349.12
+bundle_obs 1 p1 308.61 249.57
+bundle_obs 1 p2 393.34 158.25
+bundle_obs 1 p3 460.69 289.14
+bundle_obs 1 p4 162.98 239.17
+bundle_obs 1 p5 249.82 152.21
+bundle_obs 1 p6 329.37 278.65
+bundle_obs 1 p7 398.88 201.98
+bundle_obs 2 p0 173.91 320.99
+bundle_obs 2 p1 269.42 251.81
+bundle_obs 2 p2 372.62 177.04
+bundle_obs 2 p3 466.09 320.99
+bundle_obs 2 p4 185.60 211.24
+bundle_obs 2 p5 273.61 143.89
+bundle_obs 2 p6 363.31 274.12
+bundle_obs 2 p7 454.40 211.24
+bundle_obs 3 p0 176.60 293.20
+bundle_obs 3 p1 247.40 232.87
+bundle_obs 3 p2 331.85 160.90
+bundle_obs 3 p3 426.62 343.94
+bundle_obs 3 p4 240.25 208.40
+bundle_obs 3 p5 310.11 146.42
+bundle_obs 3 p6 388.15 297.88
+bundle_obs 3 p7 479.63 236.57
+bundle_solve 800 320 240 rounds 30
+# Cloth self-collision lebih kuat + ketebalan jadi manifold.
+cloth kain 3 2.4 14 10 at -3 0 3.4 pin top wind 1.2 0 0 floor 0 frames 1 25 sciter 3
+color kain 0.9 0.35 0.25
+thicken kain 0.04
+check kain
+# Fluid skala besar 9000 partikel spatial-hash + permukaan halus.
+fluid air count 9000 at 0.6 0 1.7 size 2.2 2.2 2.2 bounds 2.8 2.8 floor 0 surface smooth 4 frames 1 25 fast
+color air 0.15 0.45 0.95
+material air roughness 0.15
+camera 6.5 -8 4.2 look 0 0 0.9 fov 45
+renderanim out/perbaikan3-fluid-frame 1 25 640 480 aa 2 fps 24 mp4 out/perbaikan3-fluid-besar.mp4

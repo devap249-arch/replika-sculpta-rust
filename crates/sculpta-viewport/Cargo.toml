@@ -1,0 +1,17 @@
+[package]
+name = "sculpta-viewport"
+version = "0.1.0"
+edition = "2021"
+description = "Viewport GUI opsional (wgpu + winit) untuk replika Sculpta: orbit/zoom/pan, mesh berwarna. Tidak masuk default-members workspace."
+
+# Crate ini SENGAJA tidak ada di default-members root Cargo.toml:
+# `cargo test` / `cargo build` biasa hanya membangun sculpta-core +
+# sculpta-cli dan tidak menarik dependensi GUI/GPU ini.
+# Bangun eksplisit: cargo run -p sculpta-viewport
+
+[dependencies]
+sculpta-core = { path = "../sculpta-core" }
+wgpu = "23"
+winit = "0.30"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"

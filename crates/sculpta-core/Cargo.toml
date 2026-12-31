@@ -1,0 +1,5 @@
+[package]
+name = "sculpta-core"
+version = "0.1.0"
+edition = "2021"
+description = "Inti mesh/ops/export replika Sculpta+Blender, full Rust, tanpa dependensi"

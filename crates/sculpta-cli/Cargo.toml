@@ -1,0 +1,11 @@
+[package]
+name = "sculpta-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "sculpta"
+path = "src/main.rs"
+
+[dependencies]
+sculpta-core = { path = "../sculpta-core" }

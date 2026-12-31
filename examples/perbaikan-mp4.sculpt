@@ -1,0 +1,62 @@
+# Tahap 4: animasi + kamera bergerak.
+# Adegan: torus emas melayang & berputar, bola merah mengorbit
+# (parenting ke pivot), kotak biru berdenyut (shape key gepeng),
+# kamera orbit 360 derajat + zoom sinematik. Loop mulus 60 frame.
+anim range 1 61 fps 24 loop
+
+plane lantai 16 16
+color lantai 0.32 0.32 0.38
+texture lantai checker 1 0.16 0.16 0.2
+material lantai roughness 0.9
+
+cylinder podium 1.6 0.5 48 at 0 0 0.25
+color podium 0.55 0.5 0.45
+material podium roughness 0.7
+
+torus cincin 1.0 0.22 at 0 0 2.2
+color cincin 1 0.75 0.25
+material cincin roughness 0.18 metallic 1
+
+# Pivot tak terlihat untuk orbit bola (parenting).
+box pivot 0.1 0.1 0.1 at 0 0 2.2
+hide pivot
+sphere bola 0.42 32 16 at 2.6 0 2.2
+color bola 0.9 0.25 0.2
+material bola roughness 0.35
+parent bola pivot
+
+# Kotak shape key: basis -> gepeng, berdenyut.
+box kotak 1.1 1.1 1.1 at 0 0 0.55
+color kotak 0.25 0.45 0.95
+material kotak roughness 0.4
+shapekey kotak gepeng
+scale kotak 1.25 1.25 0.45
+shapekey kotak gepeng
+
+light sun -0.45 0.35 -1 energy 3
+light point -4 -3 5 energy 40 color 1 0.9 0.8
+background 0.05 0.06 0.1
+
+# Animasi objek (periode 60 frame, keyframe penutup di frame 61).
+keyframe cincin 1 loc 0 0 0 rot 65 0 0 ease ease-in-out
+keyframe cincin 31 loc 0 0 0.55 rot 65 0 180 ease ease-in-out
+keyframe cincin 61 loc 0 0 0 rot 65 0 360
+keyframe pivot 1 rot 0 0 0
+keyframe pivot 61 rot 0 0 360
+keyframe kotak 1 loc -2.8 -1.6 0
+keyframe kotak 1 shapekey gepeng 0 ease ease-in-out
+keyframe kotak 16 shapekey gepeng 1 ease ease-in-out
+keyframe kotak 31 shapekey gepeng 0 ease ease-in-out
+keyframe kotak 46 shapekey gepeng 1 ease ease-in-out
+keyframe kotak 61 shapekey gepeng 0
+
+# Kamera bergerak: orbit penuh + zoom masuk lalu keluar.
+camera 9.5 0 4 look 0 0 1.6 fov 50
+cameraorbit 1 61 center 0 0 0 radius 9.5 height 4 from 0 to 360 look 0 0 1.6
+camerazoom 1 31 50 38 ease ease-in-out
+camerazoom 31 61 38 50 ease ease-in-out
+
+evaluate 1
+evaluate 31
+fcurve cincin
+renderanim out/tahap4-frame 1 60 640 480 aa 2 fps 24 gif out/tahap4-kamera-bergerak.gif mp4 out/tahap4-kamera-bergerak.mp4
