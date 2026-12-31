@@ -56,7 +56,8 @@ pub enum ShaderNodeKind {
     Checker { scale: f64, color: [f64; 3], color2: [f64; 3] },
     /// Petakan luminansi input ke gradien warna a->b.
     ColorRamp { input: String, a: [f64; 3], b: [f64; 3] },
-    /// Bungkus permukaan input dengan bump dari noise UV.
+    /// Bungkus permukaan input dengan bump dari noise 3D posisi
+    /// permukaan (bukan UV, jadi tanpa seam/garis kutub bola).
     Bump { input: String, strength: f64, scale: f64 },
     /// Warna konstan (dipakai ramp/mix fac bila perlu).
     Color { color: [f64; 3] },
@@ -153,8 +154,12 @@ impl ShaderGraph {
                 SVal::Fac(f0 + (1.0 - f0) * (1.0 - cos).powi(5))
             }
             ShaderNodeKind::Noise { scale, color, color2 } => {
-                let t = render::value_noise(ctx.uv[0] * scale,
-                                            ctx.uv[1] * scale);
+                // Noise 3D dari posisi permukaan (world/object
+                // space), bukan UV 2D: UV bola punya seam u=0/1
+                // dan pemadatan kutub yang membuat pola bergaris
+                // serta terputus di seam. `scale` = frekuensi per
+                // satuan dunia. Checker tetap UV (memang tekstur).
+                let t = render::surface_noise(ctx.world, *scale);
                 SVal::Col([color[0] * (1.0 - t) + color2[0] * t,
                            color[1] * (1.0 - t) + color2[1] * t,
                            color[2] * (1.0 - t) + color2[2] * t])
@@ -194,21 +199,41 @@ impl ShaderGraph {
             }
             ShaderNodeKind::Bump { input, strength, scale: bscale } => {
                 let mut s = self.eval(input, ctx, stack)?.as_surface();
-                // Gradien noise UV -> perturbasi tangensial.
-                let e = 0.01;
-                let h = |u: f64, v: f64|
-                    render::value_noise(u * bscale, v * bscale);
-                let du = h(ctx.uv[0] + e, ctx.uv[1])
-                    - h(ctx.uv[0] - e, ctx.uv[1]);
-                let dv = h(ctx.uv[0], ctx.uv[1] + e)
-                    - h(ctx.uv[0], ctx.uv[1] - e);
+                // Bump dari gradien noise 3D posisi permukaan.
+                // Dulu: beda hingga UV e=0,01 TANPA dibagi 2e,
+                // jadi perturbasi ~50x terlalu kecil (strength
+                // 0,8 -> tilt normal RMS <1 derajat, tak terlihat)
+                // dan ikut seam/pemadatan UV bola.
+                // Sekarang tinggi h = A * fbm3(world, scale) dengan
+                // amplitudo A=0,12 satuan dunia; perturbasi =
+                // -strength * gradien tangensial h. Gradien dihitung
+                // beda hingga tengah 3D lalu diproyeksikan ke bidang
+                // singgung. Strength 0,8 scale 6 -> tilt RMS belasan
+                // derajat (terlihat, masih wajar); scale kecil =
+                // gundukan lebar landai, scale besar = slope curam
+                // pada amplitudo sama, sesuai fisika bump.
+                let sc = bscale.abs().max(1e-3);
+                let e = 0.02 / sc;
+                let h = |p: V3| crate::perbaikan3::fbm3(p, sc);
+                let mut grad = [0.0; 3];
+                for k in 0..3 {
+                    let mut pp = ctx.world;
+                    let mut pm = ctx.world;
+                    pp[k] += e;
+                    pm[k] -= e;
+                    grad[k] = (h(pp) - h(pm)) / (2.0 * e);
+                }
                 let n = norm(ctx.normal);
-                let t = norm(cross(n, [0.0, 0.0, 1.0]));
-                let t = if len(t) < 0.1 { norm(cross(n, [0.0, 1.0, 0.0])) }
-                        else { t };
-                let b = cross(n, t);
-                s.bump = add(s.bump,
-                    add(scale(t, -du * strength), scale(b, -dv * strength)));
+                let grad_t = sub(grad, scale(n, dot(grad, n)));
+                let mut pert = scale(grad_t, -strength * 0.12);
+                // Soft-cap |perturbasi| < 1 (tilt <45 derajat)
+                // supaya scale/strength ekstrem tidak membalik
+                // normal; di daerah normal cap hampir tak terasa.
+                let m = len(pert);
+                if m > 1e-12 {
+                    pert = scale(pert, (m / 1.0).tanh() / m);
+                }
+                s.bump = add(s.bump, pert);
                 SVal::Surf(s)
             }
         })

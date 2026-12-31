@@ -39,7 +39,7 @@ Binary CLI sekitar 2,5 MB, tanpa API key.
 
 ## Status jujur
 
-6 tahap fitur + 4 putaran perbaikan selesai: 192 tes inti + 32 tes
+6 tahap fitur + 4 putaran perbaikan selesai: 210 tes inti + 32 tes
 viewport lulus, matriks 51 fitur penuh / 11 sebagian / 0 belum /
 3 sengaja tidak di-clone dari 65 fitur (detail `replica/features.csv`).
 Export FBX/GLB/OBJ/USDA terverifikasi terbaca Blender 4.5.17.

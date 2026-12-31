@@ -251,7 +251,8 @@ fn face_tangent(p: [V3; 3], uv: Option<[[f64; 2]; 3]>) -> [f64; 4] {
 }
 
 /// GLB (glTF 2.0 binary): node+mesh per objek, material PBR warna
-/// dasar, normal flat per face. Sumbu glTF Y-up: (x,y,z)->(x,z,-y).
+/// dasar, normal flat per face, dan `COLOR_0` (VEC3 float) per
+/// titik bila `vertex_colors` lengkap. Sumbu glTF Y-up: (x,y,z)->(x,z,-y).
 ///
 /// Model transform: geometri objek (tidak ber-skin) disimpan relatif
 /// pivot-nya (centroid basis shape key, atau centroid mesh), node
@@ -460,6 +461,8 @@ pub fn to_glb(scene: &Scene) -> Vec<u8> {
             None => &o.mesh.vertices,
         };
         let has_uv = o.mesh.has_uvs();
+        let has_color = o.mesh.vertex_colors.len()
+            == o.mesh.vertices.len() && !o.mesh.vertex_colors.is_empty();
         // Pengaruh tulang per vertex (indeks joint dalam skin).
         let influences: Vec<Vec<(usize, f64)>> = if skinned[oi] {
             (0..o.mesh.vertices.len()).map(|vi| {
@@ -482,6 +485,7 @@ pub fn to_glb(scene: &Scene) -> Vec<u8> {
         let mut pos: Vec<f32> = Vec::new();
         let mut nor: Vec<f32> = Vec::new();
         let mut tex: Vec<f32> = Vec::new();
+        let mut col: Vec<f32> = Vec::new();
         let mut joints: Vec<u16> = Vec::new();
         let mut weights: Vec<f32> = Vec::new();
         // Delta morph per shape key, sejajar urutan corner.
@@ -530,6 +534,13 @@ pub fn to_glb(scene: &Scene) -> Vec<u8> {
                 if let Some(fuv) = face_uv {
                     tex.push(fuv[ci][0] as f32);
                     tex.push(fuv[ci][1] as f32);
+                }
+                if has_color {
+                    // Warna ikut vertex asal corner ini (split
+                    // per-corner), dijepit ke rentang glTF 0..1.
+                    for c in o.mesh.vertex_colors[idx_v as usize] {
+                        col.push(c.clamp(0.0, 1.0) as f32);
+                    }
                 }
                 if want_tangent {
                     tan.extend_from_slice(&[gt[0] as f32,
@@ -617,6 +628,10 @@ pub fn to_glb(scene: &Scene) -> Vec<u8> {
         if has_uv {
             let t = b.f32_accessor(&tex, "VEC2", 34962);
             let _ = write!(attrs, ",\"TEXCOORD_0\":{}", t);
+        }
+        if has_color {
+            let t = b.f32_accessor(&col, "VEC3", 34962);
+            let _ = write!(attrs, ",\"COLOR_0\":{}", t);
         }
         if want_tangent {
             let t = b.f32_accessor(&tan, "VEC4", 34962);

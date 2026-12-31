@@ -307,8 +307,10 @@ pub struct RenderSettings {
     pub samples: usize,
     pub bounces: usize,
     pub seed: u64,
-    /// Denoise hasil path tracer (à-trous edge-aware, lihat
-    /// [`denoise`]). Hanya berlaku untuk `render_pathtrace`;
+    /// Denoise hasil path tracer. Perilaku default: berbasis AOV
+    /// albedo+normal hit pertama (tepi checker/tekstur terjaga),
+    /// jatuh kembali ke denoiser image-space [`denoise`] hanya
+    /// bila buffer AOV tidak tersedia. Hanya `render_pathtrace`;
     /// raster tidak terpengaruh.
     pub denoise: bool,
     /// Kekuatan denoise: 1.0 = normal, <1 lebih lembut (tepi lebih
@@ -320,8 +322,9 @@ pub struct RenderSettings {
     /// Amplitudo modulasi noise densitas: 0 = homogen (lama),
     /// 1 = densitas bervariasi 0..2x dasar (gumpalan).
     pub volume_noise_amp: f64,
-    /// Denoise berbasis AOV albedo+normal (perbaikan3) alih-alih
-    /// denoiser image-space; hanya path tracer.
+    /// Alias eksplisit denoise berbasis AOV albedo+normal
+    /// (perbaikan3); `denoise` biasa kini juga memakai jalur ini
+    /// di path tracer.
     pub denoise_aov: bool,
     /// Jumlah sinar photon caustics per lampu (gather radius
     /// adaptif via grid spasial perbaikan3).
@@ -356,6 +359,15 @@ impl Default for RenderSettings {
     }
 }
 
+/// Noise permukaan 3D untuk shader/tekstur noise: fBm posisi
+/// permukaan dengan kontras diregangkan (nilai fBm mentah
+/// terkonsentrasi di sekitar 0,5 sehingga pola terlihat pudar
+/// tanpa peregangan). Hasil 0..1, tanpa seam UV.
+pub fn surface_noise(world: V3, scale: f64) -> f64 {
+    ((crate::perbaikan3::fbm3(world, scale) - 0.5) * 1.7 + 0.5)
+        .clamp(0.0, 1.0)
+}
+
 /// Warna dasar efektif: cat face/vertex menggantikan base color,
 /// tekstur prosedural bekerja di atasnya, tekstur gambar
 /// ([`Texture::Image`], mis. dari [`load_ppm`]) menggantikannya.
@@ -376,7 +388,11 @@ pub fn base_color(obj: &Object, uv: Option<[f64; 2]>, world: V3,
             if cell.rem_euclid(2) == 1 { c = *color2; }
         }
         Texture::Noise { scale, color2 } => {
-            let t = value_noise(u * scale, v * scale);
+            // Noise 3D posisi permukaan, bukan UV 2D (seam +
+            // pemadatan kutub UV bola membuat pola bergaris).
+            // `scale` = frekuensi per satuan dunia, sama seperti
+            // node noise shader graph.
+            let t = surface_noise(world, *scale);
             for k in 0..3 { c[k] = c[k] * (1.0 - t) + color2[k] * t; }
         }
         Texture::Image { width, height, pixels, scale } => {
@@ -610,7 +626,12 @@ pub fn brdf(base: [f64; 3], roughness: f64, metallic: f64,
     let spec = d * g / (4.0 * ndv * ndl);
     let mut out = [0.0; 3];
     for k in 0..3 {
-        let diffuse = base[k] * (1.0 - metallic) / PI;
+        // Diffuse hanya dari cahaya yang TIDAK dipantulkan
+        // specular: faktor (1-F). Tanpa ini lantai dielektrik
+        // roughness 0,05 tetap diffuse penuh di sudut miring
+        // (F->1) sehingga pantulan cerminnya tenggelam dan
+        // total reflektansi melebihi energi masuk.
+        let diffuse = base[k] * (1.0 - metallic) * (1.0 - f[k]) / PI;
         out[k] = diffuse + f[k] * spec;
     }
     out
@@ -621,8 +642,19 @@ pub fn brdf(base: [f64; 3], roughness: f64, metallic: f64,
 /// definisi dipakai sampling maupun [`brdf_pdf`] supaya pdf
 /// MIS konsisten dengan arah yang benar-benar disampling.
 pub fn specular_lobe_prob(roughness: f64, metallic: f64) -> f64 {
-    (0.05 + 0.9 * metallic.clamp(0.0, 1.0)
-        * (1.0 - roughness.clamp(0.0, 1.0) * 0.5)).clamp(0.02, 0.98)
+    // Dulu dielektrik selalu p_spec=0,05 berapa pun roughness-nya:
+    // pantulan lantai roughness 0,05 hanya disampling 5% jalur
+    // (varians besar, tenggelam diffuse) walau GGX-nya tajam.
+    // Sekarang peluang lobus specular naik kuat saat permukaan
+    // licin (gloss=(1-r)^2): dielektrik r=0,05 -> ~0,50, r=0,9 ->
+    // ~0,06; logam r=0,05 -> ~0,88. Ini pilihan estimator (pdf
+    // di brdf_pdf memakai fungsi yang sama), bukan mengubah
+    // energi BRDF: bobot tiap lobus tetap dibagi peluangnya.
+    let r = roughness.clamp(0.0, 1.0);
+    let m = metallic.clamp(0.0, 1.0);
+    let gloss = (1.0 - r) * (1.0 - r);
+    (0.05 + 0.85 * m * (1.0 - 0.4 * r)
+        + (1.0 - m) * 0.5 * gloss).clamp(0.02, 0.98)
 }
 
 /// PDF (per satuan solid angle) arah `l` pada campuran sampling
@@ -1187,11 +1219,15 @@ fn shadow_factor(shadow: &LightShadow, light: &Light, p: V3, n: V3,
 
 // ------------------------------------------------------------ rasterizer
 
-/// Shading satu titik: (langsung+emisi, ambient). Ambient dipisah
-/// supaya SSAO hanya menggelapkan ambient, bukan lampu langsung.
+/// Shading satu titik: (langsung+emisi+pantulan, ambient diffuse).
+/// Ambient dipisah supaya SSAO hanya menggelapkan ambient diffuse,
+/// bukan lampu langsung maupun pantulan specular. `refl_geo` =
+/// (tris, BVH) untuk sinar pantul raster satu pantulan; None =
+/// hanya env prosedural (juga menghentikan rekursi pantulan).
 fn shade_point(scene: &Scene, shadows: &[LightShadow], obj: &Object,
                p: V3, n: V3, view_dir: V3, uv: Option<[f64; 2]>,
-               vcol: Option<[f64; 3]>, fcol: Option<[f64; 3]>)
+               vcol: Option<[f64; 3]>, fcol: Option<[f64; 3]>,
+               refl_geo: Option<(&[Tri], &Bvh)>)
                -> ([f64; 3], [f64; 3]) {
     let (base, roughness, metallic, emission, n) =
         surface_of(obj, uv, p, n, view_dir, vcol, fcol);
@@ -1220,10 +1256,65 @@ fn shade_point(scene: &Scene, shadows: &[LightShadow], obj: &Object,
     let refl = norm(sub(scale(n, 2.0 * dot(n, view_dir)), view_dir));
     let env = env_radiance(scene, refl, n, roughness);
     let env_gain = 1.0 - 0.3 * roughness.clamp(0.0, 1.0);
+    // Pantulan objek sungguhan untuk permukaan licin: dulu raster
+    // hanya memantulkan gradien langit prosedural, jadi lantai
+    // roughness 0,05 tidak pernah memantulkan bola di atasnya.
+    // Satu sinar pantul cermin (BVH yang sama dengan pathtrace),
+    // dibaur ke env saat roughness naik (blur GGX kasar): r=0,05
+    // hampir murni sinar pantul, r>=0,4 murni env. Hasil hit
+    // di-shade tanpa pantulan lanjutan (satu pantulan saja).
+    let mut refl_rad = env;
+    let r = roughness.clamp(0.0, 1.0);
+    if r < 0.4 {
+        if let Some((tris, bvh)) = refl_geo {
+            let gloss = 1.0 - r / 0.4;
+            let origin = add(p, scale(n, 1e-4));
+            let hit_rad = match bvh_intersect(bvh, tris, origin, refl,
+                                              f64::INFINITY) {
+                Some(hit) => {
+                    let tri = &tris[hit.tri];
+                    let w0 = 1.0 - hit.u - hit.v;
+                    let hp = add(add(scale(tri.v[0], w0),
+                                     scale(tri.v[1], hit.u)),
+                                 scale(tri.v[2], hit.v));
+                    let mut hn = norm(add(add(scale(tri.n[0], w0),
+                                              scale(tri.n[1], hit.u)),
+                                          scale(tri.n[2], hit.v)));
+                    if dot(hn, refl) > 0.0 { hn = scale(hn, -1.0); }
+                    let huv = tri.uv.map(|u|
+                        [u[0][0] * w0 + u[1][0] * hit.u + u[2][0] * hit.v,
+                         u[0][1] * w0 + u[1][1] * hit.u + u[2][1] * hit.v]);
+                    let hvcol = tri.vcol.map(|c| {
+                        let mut acc = [0.0; 3];
+                        for k in 0..3 {
+                            acc[k] = c[0][k] * w0 + c[1][k] * hit.u
+                                + c[2][k] * hit.v;
+                        }
+                        acc
+                    });
+                    let (hd, ha) = shade_point(
+                        scene, shadows, &scene.objects[tri.obj], hp, hn,
+                        scale(refl, -1.0), huv, hvcol, tri.fcol, None);
+                    [hd[0] + ha[0], hd[1] + ha[1], hd[2] + ha[2]]
+                }
+                // Miss = memantulkan lingkungan (langit env),
+                // bukan warna latar kamera yang gelap.
+                None => env,
+            };
+            for k in 0..3 {
+                refl_rad[k] = env[k] * (1.0 - gloss)
+                    + hit_rad[k] * gloss;
+            }
+        }
+    }
     let mut ambient = [0.0; 3];
     for k in 0..3 {
-        ambient[k] = base[k] * (1.0 - metallic) * amb
-            + fres[k] * env[k] * env_gain;
+        // Ambient diffuse juga dikurangi (1-F): di sudut miring
+        // permukaan licin jadi cermin, bukan diffuse + cermin.
+        ambient[k] = base[k] * (1.0 - metallic) * (1.0 - fres[k]) * amb;
+        // Pantulan masuk `direct` supaya SSAO tidak menggelapkan
+        // pantulan cermin lantai dekat objek.
+        direct[k] += fres[k] * refl_rad[k] * env_gain;
     }
     (direct, ambient)
 }
@@ -1321,6 +1412,8 @@ pub fn render_raster(scene: &Scene, settings: &RenderSettings) -> Image {
     let tan_h = tan_v * (w as f64 / h as f64);
     let tris = scene_triangles(scene);
     let shadows = build_shadows(scene, &tris, settings);
+    // BVH untuk sinar pantul permukaan licin (roughness < 0,4).
+    let refl_bvh = Bvh::build(&tris);
 
     let mut direct_buf = vec![[0.0; 3]; w * h];
     let mut ambient_buf = vec![[0.0; 3]; w * h];
@@ -1421,7 +1514,8 @@ pub fn render_raster(scene: &Scene, settings: &RenderSettings) -> Image {
                         Some(interp3(&|v| v.vcol))
                     } else { None };
                     let (direct, ambient) = shade_point(scene, &shadows,
-                        obj, world, n, view_dir, uv, vcol, tri.fcol);
+                        obj, world, n, view_dir, uv, vcol, tri.fcol,
+                        Some((&tris, &refl_bvh)));
                     depth[idx] = z;
                     direct_buf[idx] = direct;
                     ambient_buf[idx] = ambient;
@@ -2170,9 +2264,18 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
             d = l;
         } else {
             d = cosine_hemisphere(n, rng);
+            // Diffuse hanya dari fraksi (1-F) yang tidak
+            // dipantulkan specular (konsisten dengan brdf()):
+            // lantai licin di sudut miring jadi cermin, bukan
+            // diffuse penuh + pantulan tenggelam.
+            let f0 = [0.04 + (base[0] - 0.04) * metallic,
+                      0.04 + (base[1] - 0.04) * metallic,
+                      0.04 + (base[2] - 0.04) * metallic];
+            let fres = fresnel_schlick(
+                dot(n, view_dir).clamp(0.0, 1.0), f0);
             for k in 0..3 {
                 throughput[k] *= base[k] * (1.0 - metallic)
-                    / (1.0 - p_spec);
+                    * (1.0 - fres[k]) / (1.0 - p_spec);
             }
         }
         prev_brdf_pdf = Some(brdf_pdf(roughness, metallic, n, d,
@@ -2185,9 +2288,11 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
 
 /// Path tracer Monte Carlo CPU (fondasi Cycles-like): BVH, NEE ke
 /// lampu, BRDF GGX, multi-thread per baris. Sampel & pantulan dari
-/// settings; bila `settings.denoise` aktif hasil akhir dilewatkan
-/// [`denoise`], atau denoise berbasis AOV albedo+normal
-/// (`perbaikan3::denoise_aov`) bila `settings.denoise_aov`.
+/// settings; bila denoise diminta (`settings.denoise` atau
+/// `settings.denoise_aov`) hasil akhir dilewatkan denoise
+/// berbasis AOV albedo+normal (`perbaikan3::denoise_aov`) —
+/// perilaku default supaya tepi checker/tekstur tidak kabur;
+/// denoiser image-space [`denoise`] hanya fallback AOV.
 /// Volumetrik heterogen via `volume_noise_scale/amp`, caustics
 /// photon `caustic_photons` per lampu radius adaptif sampai
 /// `caustic_bounces` pantulan specular. MIS NEE vs BRDF
@@ -2289,11 +2394,15 @@ pub fn render_pathtrace(scene: &Scene, settings: &RenderSettings) -> Image {
             normal[y * w + x] = nor;
         }
     }
-    if settings.denoise_aov {
+    // Denoise diminta (denoise ATAU denoise_aov) -> jalur AOV
+    // albedo+normal sebagai perilaku default: buffer AOV hit
+    // pertama selalu tersedia di sini, dan denoiser image-space
+    // lama mengaburkan pola checker berkontras sedang (guide
+    // warnanya ikut terblur). denoise_aov sendiri jatuh kembali
+    // ke image-space bila buffer tidak cocok.
+    if settings.denoise || settings.denoise_aov {
         img = crate::perbaikan3::denoise_aov(
             &img, &albedo, &normal, settings.denoise_strength);
-    } else if settings.denoise {
-        img = denoise(&img, settings.denoise_strength);
     }
     img
 }

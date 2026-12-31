@@ -1,4 +1,6 @@
-# Contoh import: baca lagi hasil export tahap 2, lalu olah
-import podium out/tahap2-modeling.obj
+# Contoh import mandiri: baca OBJ kecil yang disertakan di
+# folder examples/ (jalan dari root proyek keadaan bersih,
+# tanpa bergantung hasil export di out/), lalu periksa.
+import contoh examples/contoh-kecil.obj
 list
 check

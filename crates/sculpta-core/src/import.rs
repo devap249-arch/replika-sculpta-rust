@@ -361,7 +361,9 @@ pub fn from_stl(data: &[u8], name: &str) -> Result<Vec<Object>, String> {
 }
 
 // ---------- GLB ----------
-/// Baca GLB: mesh/primitive, POSITION, TEXCOORD_0, indices,
+/// Baca GLB: mesh/primitive, POSITION, TEXCOORD_0, COLOR_0
+/// (VEC3/VEC4; float atau normalized ubyte/ushort, alpha
+/// diabaikan), indices,
 /// material baseColorFactor, transform node (TRS/matrix).
 /// Sumbu dikembalikan ke Z-up: (x,y,z) glTF -> (x,-z,y).
 pub fn from_glb(data: &[u8]) -> Result<Vec<Object>, String> {
@@ -511,6 +513,7 @@ pub fn from_glb(data: &[u8]) -> Result<Vec<Object>, String> {
         // UV per-corner dari TEXCOORD_0 (seam utuh sesudah weld).
         let mut glb_face_uvs: Vec<[[f64; 2]; 3]> = Vec::new();
         let mut glb_any_uv = false;
+        let mut glb_any_color = false;
         let mut color = [0.8, 0.8, 0.8];
         let (mut metallic, mut roughness) = (0.0, 0.6);
         let mut emission = [0.0; 3];
@@ -529,11 +532,66 @@ pub fn from_glb(data: &[u8]) -> Result<Vec<Object>, String> {
                 let uvs = attrs.get("TEXCOORD_0")
                     .map(|v| read_accessor(v.as_num() as usize))
                     .transpose()?;
+                // COLOR_0 -> vertex_colors. Komponen integer
+                // menurut spesifikasi glTF selalu normalized,
+                // jadi dibagi nilai maksimumnya; float apa adanya.
+                let colors: Option<Vec<[f64; 3]>> =
+                    match attrs.get("COLOR_0") {
+                        Some(c) => {
+                            let ci = c.as_num() as usize;
+                            let acc = accessors.get(ci)
+                                .ok_or("GLB: accessor COLOR_0 hilang")?;
+                            let ncomp = match acc.get("type")
+                                .map(|v| v.as_str()).unwrap_or("") {
+                                "VEC3" => 3,
+                                "VEC4" => 4,
+                                t => return Err(format!(
+                                    "GLB: COLOR_0 type {} tidak didukung",
+                                    t)),
+                            };
+                            let comp = acc.get("componentType")
+                                .map(|v| v.as_num() as u32)
+                                .unwrap_or(5126);
+                            let skala = match comp {
+                                5121 => 255.0,
+                                5123 => 65535.0,
+                                5126 => 1.0,
+                                _ => return Err(format!(
+                                    "GLB: COLOR_0 componentType {} \
+                                     tidak didukung", comp)),
+                            };
+                            let raw = read_accessor(ci)?;
+                            Some((0..raw.len() / ncomp).map(|k| [
+                                raw[k * ncomp] / skala,
+                                raw[k * ncomp + 1] / skala,
+                                raw[k * ncomp + 2] / skala,
+                            ]).collect())
+                        }
+                        None => None,
+                    };
                 let base = mesh.vertices.len() as u32;
                 let nverts = positions.len() / 3;
                 for i in 0..nverts {
                     let p = [positions[i*3], positions[i*3+1], positions[i*3+2]];
                     mesh.push_vert(apply(p));
+                }
+                // Selalu sejajarkan vertex_colors dengan vertex
+                // (putih untuk primitive tanpa COLOR_0); dibuang
+                // lagi di bawah bila tak ada primitive berwarna.
+                match &colors {
+                    Some(cols) => {
+                        glb_any_color = true;
+                        for k in 0..nverts {
+                            mesh.vertex_colors.push(
+                                cols.get(k).copied()
+                                    .unwrap_or([1.0, 1.0, 1.0]));
+                        }
+                    }
+                    None => {
+                        for _ in 0..nverts {
+                            mesh.vertex_colors.push([1.0, 1.0, 1.0]);
+                        }
+                    }
                 }
                 if let Some(uv) = &uvs {
                     if mesh.uvs.len() == base as usize {
@@ -610,6 +668,10 @@ pub fn from_glb(data: &[u8]) -> Result<Vec<Object>, String> {
             mesh.face_uvs = glb_face_uvs;
         }
         if mesh.uvs.len() != mesh.vertices.len() { mesh.uvs.clear(); }
+        if !glb_any_color
+            || mesh.vertex_colors.len() != mesh.vertices.len() {
+            mesh.vertex_colors.clear();
+        }
         mesh.weld();
         mesh.compact();
         if mesh.has_face_uvs() { mesh.sync_vertex_uvs_from_corners(); }

@@ -5,7 +5,7 @@ Target akhir (keputusan Black: "clon semuanya"): semua fitur Sculpta
 100% Rust, clean-room (kode ditulis dari nol, tidak menyalin
 Sculpta/Blender).
 
-Status: **SEMUA 6 TAHAP + 4 PUTARAN PERBAIKAN + GUI SELESAI** (192 tes inti + 32 viewport + 18 GUI lulus, tanpa warning). Matriks fitur: 51 yes, 11 partial, 0 no, 3 skip dari 65 baris — detail `replica/features.csv`. Export FBX/GLB/OBJ/USDA terverifikasi terbaca Blender 4.5.17; render GPU headless terbukti. Target berikutnya: full-stack menyamai Blender (`replica/fullstack-roadmap.md`). Agent AI: baca `AGENTS.md` dulu.
+Status: **SEMUA 6 TAHAP + 4 PUTARAN PERBAIKAN + GUI SELESAI** (210 tes inti + 32 viewport + 18 GUI lulus, tanpa warning). Matriks fitur: 51 yes, 11 partial, 0 no, 3 skip dari 65 baris — detail `replica/features.csv`. Export FBX/GLB/OBJ/USDA terverifikasi terbaca Blender 4.5.17; render GPU headless terbukti. Target berikutnya: full-stack menyamai Blender (`replica/fullstack-roadmap.md`). Agent AI: baca `AGENTS.md` dulu. Perbaikan laporan uji eksternal 2026-12-31: GLB COLOR_0 import/export, batas anti-OOM (2 jt vertex/face per objek, 8 jt per scene), validasi angka (negatif/nan/inf/exposure/resolusi ditolak dengan nomor baris), noise shader 3D, bump & pantulan diperkuat, denoise default AOV.
 Roadmap lengkap di `replica/architecture.md`, matriks fitur di
 `replica/features.csv`, recon di `replica/recon.md`.
 

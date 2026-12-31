@@ -170,10 +170,185 @@ pub struct RunResult {
 }
 
 fn num(tok: &[&str], i: usize, line: usize) -> Result<f64, String> {
-    tok.get(i)
+    let v = tok.get(i)
         .ok_or_else(|| format!("baris {}: argumen kurang", line))?
         .parse::<f64>()
-        .map_err(|_| format!("baris {}: '{}' bukan angka", line, tok[i]))
+        .map_err(|_| format!("baris {}: '{}' bukan angka", line, tok[i]))?;
+    // nan/inf/infinity lolos parse f64 Rust tapi merusak mesh,
+    // render, dan audit secara diam-diam: tolak di semua tempat.
+    if !v.is_finite() {
+        return Err(format!(
+            "baris {}: '{}' bukan angka berhingga (nan/inf tidak diterima)",
+            line, tok[i]));
+    }
+    Ok(v)
+}
+
+/// Dimensi/radius/skala yang secara fisik harus > 0. Koordinat
+/// posisi negatif TIDAK lewat sini (itu sah).
+fn positif(v: f64, line: usize, apa: &str) -> Result<f64, String> {
+    if !v.is_finite() {
+        return Err(format!(
+            "baris {}: {} '{}' bukan angka berhingga (nan/inf tidak \
+             diterima)",
+            line, apa, v));
+    }
+    if v > 0.0 { Ok(v) } else {
+        Err(format!(
+            "baris {}: {} harus > 0 (dapat {}); ukuran/radius/skala \
+             nol atau negatif merusak manifold (untuk cermin pakai \
+             perintah mirror)",
+            line, apa, v))
+    }
+}
+
+/// Dimensi primitif: > 0 dan tidak absurd (<= 1e9 satuan scene,
+/// sesudah faktor unit) supaya koordinat vertex tetap berhingga.
+fn dimensi(v: f64, line: usize, apa: &str) -> Result<f64, String> {
+    let v = positif(v, line, apa)?;
+    if v > 1e9 {
+        return Err(format!(
+            "baris {}: {} terlalu besar ({} > 1000000000 satuan scene)",
+            line, apa, v));
+    }
+    Ok(v)
+}
+
+fn nonnegatif(v: f64, line: usize, apa: &str) -> Result<f64, String> {
+    if v >= 0.0 && v.is_finite() { Ok(v) } else {
+        Err(format!("baris {}: {} harus >= 0 (dapat {})", line, apa, v))
+    }
+}
+
+/// Exposure = pengali kecerahan: 1.0 normal, >1 lebih terang,
+/// 0<e<1 lebih gelap. Negatif/nol membuat gambar hitam total.
+fn cek_exposure(v: f64, line: usize) -> Result<f64, String> {
+    if v > 0.0 && v.is_finite() { Ok(v) } else {
+        Err(format!(
+            "baris {}: exposure harus > 0 (dapat {}); exposure adalah \
+             pengali kecerahan, 1.0 = normal, 1.5 = lebih terang, \
+             0.5 = lebih gelap",
+            line, v))
+    }
+}
+
+fn cek_fps(v: f64, line: usize) -> Result<f64, String> {
+    if v > 0.0 && v <= 1000.0 && v.is_finite() { Ok(v) } else {
+        Err(format!(
+            "baris {}: fps harus > 0 dan <= 1000 (dapat {})", line, v))
+    }
+}
+
+/// Resolusi render: minimum 16x16 (0x0 dulu diam-diam jadi 1x1),
+/// maksimum 8192 per sisi dan 32 megapiksel total.
+fn cek_resolusi(w: usize, h: usize, line: usize, konteks: &str)
+    -> Result<(usize, usize), String> {
+    if w < 16 || h < 16 || w > 8192 || h > 8192
+        || (w as u128) * (h as u128) > 33_554_432 {
+        return Err(format!(
+            "baris {}: resolusi {} {}x{} tidak valid; harus antara \
+             16x16 dan 8192x8192 dengan total <= 33554432 piksel \
+             (32 megapiksel)",
+            line, konteks, w, h));
+    }
+    Ok((w, h))
+}
+
+/// Jumlah bulat positif berbatas (samples, aa, shadow-size, ...).
+/// Nilai pecahan/negatif ditolak, bukan dipotong diam-diam.
+fn cek_jumlah(v: f64, line: usize, apa: &str, maks: usize)
+    -> Result<usize, String> {
+    if v >= 1.0 && v <= maks as f64 && v.fract() == 0.0 && v.is_finite() {
+        Ok(v as usize)
+    } else {
+        Err(format!(
+            "baris {}: {} harus bilangan bulat 1..={} (dapat {})",
+            line, apa, maks, v))
+    }
+}
+
+/// Parameter segmen opsional primitif: token bukan "at" harus
+/// bilangan bulat >= minimum, bukan diam-diam diganti default.
+fn seg_arg(tok: &[&str], i: usize, default: usize, min: usize,
+           line: usize, apa: &str) -> Result<usize, String> {
+    // Segmen opsional hanya sebelum `at x y z`; token sesudah
+    // `at` adalah koordinat, bukan segmen (mis. sphere b 1 at
+    // 2.6 0 1 -> segmen/rings default).
+    if tok[..i.min(tok.len())].contains(&"at") {
+        return Ok(default);
+    }
+    match tok.get(i) {
+        None => Ok(default),
+        Some(t) if *t == "at" => Ok(default),
+        Some(t) => {
+            let v: usize = t.parse().map_err(|_| format!(
+                "baris {}: {} '{}' harus bilangan bulat >= {}",
+                line, apa, t, min))?;
+            if v < min {
+                return Err(format!(
+                    "baris {}: {} harus >= {} (dapat {})",
+                    line, apa, min, v));
+            }
+            Ok(v)
+        }
+    }
+}
+
+fn total_scene(st: &State) -> (u128, u128) {
+    st.scene.objects.iter().fold((0u128, 0u128), |(v, f), o| {
+        (v + o.mesh.vertices.len() as u128,
+         f + o.mesh.faces.len() as u128)
+    })
+}
+
+/// Cek estimasi vertex/face SEBELUM alokasi mesh: per primitif/
+/// objek <= 2 juta vertex & 2 juta face, total scene <= 8 juta
+/// vertex & 8 juta face. `ganti` = (vertex, face) objek lama yang
+/// akan digantikan hasil operasi (0 bila objek baru).
+fn cek_ukuran_mesh(st: &State, line: usize, apa: &str,
+                   est_vertex: u128, est_face: u128,
+                   ganti: (u128, u128)) -> Result<(), String> {
+    if est_vertex > prim::MAX_VERTEX_PER_PRIMITIF as u128
+        || est_face > prim::MAX_FACE_PER_PRIMITIF as u128 {
+        return Err(format!(
+            "baris {}: {} terlalu besar: estimasi {} vertex / {} face \
+             melebihi batas per primitif/objek {} vertex / {} face; \
+             kecilkan jumlah segmen/level/count",
+            line, apa, est_vertex, est_face,
+            prim::MAX_VERTEX_PER_PRIMITIF, prim::MAX_FACE_PER_PRIMITIF));
+    }
+    let (tv, tf) = total_scene(st);
+    let (nv, nf) = (tv - ganti.0.min(tv) + est_vertex,
+                    tf - ganti.1.min(tf) + est_face);
+    if nv > prim::MAX_VERTEX_SCENE as u128
+        || nf > prim::MAX_FACE_SCENE as u128 {
+        return Err(format!(
+            "baris {}: {} membuat total scene terlalu besar: estimasi \
+             {} vertex / {} face melebihi batas total scene {} vertex \
+             / {} face",
+            line, apa, nv, nf,
+            prim::MAX_VERTEX_SCENE, prim::MAX_FACE_SCENE));
+    }
+    Ok(())
+}
+
+/// Estimasi hasil operasi yang mengubah objek `name` di tempat
+/// (subdivide/array/mirror/dll): objek lama digantikan hasilnya
+/// dalam hitungan total scene.
+fn cek_operasi(st: &State, line: usize, apa: &str, name: &str,
+               est_vertex: u128, est_face: u128) -> Result<(), String> {
+    let ganti = st.scene.get(name)
+        .map(|o| (o.mesh.vertices.len() as u128,
+                  o.mesh.faces.len() as u128))
+        .unwrap_or((0, 0));
+    cek_ukuran_mesh(st, line, apa, est_vertex, est_face, ganti)
+}
+
+fn ukuran_objek(st: &State, name: &str) -> (u128, u128) {
+    st.scene.get(name)
+        .map(|o| (o.mesh.vertices.len() as u128,
+                  o.mesh.faces.len() as u128))
+        .unwrap_or((0, 0))
 }
 
 fn at_offset(tok: &[&str], line: usize) -> Result<Option<V3>, String> {
@@ -362,7 +537,8 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                         st.log.push("grid off".into());
                     }
                     Some(_) => {
-                        let g = num(&tok, 1, line)?;
+                        let g = positif(num(&tok, 1, line)?, line,
+                                        "grid")?;
                         st.grid = Some(g);
                         st.log.push(format!("grid {} (posisi & move di-snap)", g));
                     }
@@ -375,9 +551,9 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                     "mm" => 0.001,
                     "cm" => 0.01,
                     "m" => 1.0,
-                    other => other.parse::<f64>().map_err(|_|
+                    other => positif(other.parse::<f64>().map_err(|_|
                         format!("baris {}: unit '{}' tidak dikenal (mm|cm|m|faktor)",
-                                line, other))?,
+                                line, other))?, line, "faktor unit")?,
                 };
                 st.log.push(format!(
                     "unit {} (skala ukuran primitif baru = {})", arg, st.unit));
@@ -401,16 +577,19 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                     match tok[i] {
                         "raster" | "pathtrace" => { mode = tok[i]; i += 1; }
                         "samples" => {
-                            settings.samples = num(&tok, i + 1, line)? as usize;
+                            settings.samples = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "samples", 100_000)?;
                             i += 2;
                         }
                         "aa" => {
-                            settings.supersample =
-                                num(&tok, i + 1, line)? as usize;
+                            settings.supersample = cek_jumlah(
+                                num(&tok, i + 1, line)?, line, "aa", 8)?;
                             i += 2;
                         }
                         "exposure" => {
-                            settings.exposure = num(&tok, i + 1, line)?;
+                            settings.exposure = cek_exposure(
+                                num(&tok, i + 1, line)?, line)?;
                             i += 2;
                         }
                         "shadow" => {
@@ -427,7 +606,8 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                             settings.denoise_aov = true;
                             if let Some(v) = tok.get(i + 1)
                                 .and_then(|t| t.parse::<f64>().ok()) {
-                                settings.denoise_strength = v;
+                                settings.denoise_strength = nonnegatif(
+                                    v, line, "kekuatan denoise")?;
                                 i += 1;
                             }
                             i += 1;
@@ -438,31 +618,38 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                             i += 2;
                         }
                         "caustic-bounces" => {
-                            settings.caustic_bounces =
-                                num(&tok, i + 1, line)? as usize;
+                            settings.caustic_bounces = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "caustic-bounces", 64)?;
                             i += 2;
                         }
                         "caustics" => {
-                            settings.caustic_photons =
-                                num(&tok, i + 1, line)? as usize;
+                            settings.caustic_photons = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "caustics (photon per lampu)",
+                                10_000_000)?;
                             i += 2;
                         }
                         "denoise" => {
                             settings.denoise = true;
                             if let Some(v) = tok.get(i + 1)
                                 .and_then(|t| t.parse::<f64>().ok()) {
-                                settings.denoise_strength = v;
+                                settings.denoise_strength = nonnegatif(
+                                    v, line, "kekuatan denoise")?;
                                 i += 1;
                             }
                             i += 1;
                         }
                         "shadow-size" => {
-                            settings.shadow_size =
-                                num(&tok, i + 1, line)? as usize;
+                            settings.shadow_size = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "shadow-size", 8192)?;
                             i += 2;
                         }
                         "ao-radius" => {
-                            settings.ao_radius = num(&tok, i + 1, line)?;
+                            settings.ao_radius = nonnegatif(
+                                num(&tok, i + 1, line)?, line,
+                                "ao-radius")?;
                             i += 2;
                         }
                         "alpha" => { alpha_out = true; i += 1; }
@@ -473,6 +660,8 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                             if let (Ok(w), Ok(h)) = (other.parse::<usize>(),
                                 tok.get(i + 1).unwrap_or(&"")
                                     .parse::<usize>()) {
+                                let (w, h) = cek_resolusi(
+                                    w, h, line, "render")?;
                                 settings.width = w;
                                 settings.height = h;
                                 i += 2;
@@ -483,6 +672,19 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                             }
                         }
                     }
+                }
+                cek_resolusi(settings.width, settings.height, line,
+                             "render")?;
+                cek_exposure(settings.exposure, line)?;
+                if (settings.width as u128) * (settings.height as u128)
+                    * (settings.supersample as u128).pow(2)
+                    > 134_217_728 {
+                    return Err(format!(
+                        "baris {}: render {}x{} aa {} terlalu besar \
+                         (piksel x aa^2 > 134217728); kecilkan resolusi \
+                         atau aa",
+                        line, settings.width, settings.height,
+                        settings.supersample));
                 }
                 settings.volume_noise_scale = st.volume_noise.0;
                 settings.volume_noise_amp = st.volume_noise.1;
@@ -560,13 +762,17 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                     match tok[i] {
                         "step" => { step = num(&tok, i + 1, line)?; i += 2; }
                         "aa" => {
-                            settings.supersample =
-                                num(&tok, i + 1, line)? as usize;
+                            settings.supersample = cek_jumlah(
+                                num(&tok, i + 1, line)?, line, "aa", 8)?;
                             i += 2;
                         }
-                        "fps" => { fps = num(&tok, i + 1, line)?; i += 2; }
+                        "fps" => {
+                            fps = cek_fps(num(&tok, i + 1, line)?, line)?;
+                            i += 2;
+                        }
                         "exposure" => {
-                            settings.exposure = num(&tok, i + 1, line)?;
+                            settings.exposure = cek_exposure(
+                                num(&tok, i + 1, line)?, line)?;
                             i += 2;
                         }
                         "gif" => {
@@ -588,18 +794,23 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                             i += 2;
                         }
                         "shadow-size" => {
-                            settings.shadow_size =
-                                num(&tok, i + 1, line)? as usize;
+                            settings.shadow_size = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "shadow-size", 8192)?;
                             i += 2;
                         }
                         "ao-radius" => {
-                            settings.ao_radius = num(&tok, i + 1, line)?;
+                            settings.ao_radius = nonnegatif(
+                                num(&tok, i + 1, line)?, line,
+                                "ao-radius")?;
                             i += 2;
                         }
                         other => {
                             if let (Ok(w), Ok(h)) = (other.parse::<usize>(),
                                 tok.get(i + 1).unwrap_or(&"")
                                     .parse::<usize>()) {
+                                let (w, h) = cek_resolusi(
+                                    w, h, line, "renderanim")?;
                                 settings.width = w;
                                 settings.height = h;
                                 i += 2;
@@ -613,6 +824,17 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                 }
                 if step <= 0.0 {
                     return Err(format!("baris {}: step harus > 0", line));
+                }
+                cek_fps(fps, line)?;
+                cek_exposure(settings.exposure, line)?;
+                cek_resolusi(settings.width, settings.height, line,
+                             "renderanim")?;
+                if f1 < f0 || (f1 - f0) / step > 10_000.0 {
+                    return Err(format!(
+                        "baris {}: renderanim rentang frame {}..{} step \
+                         {} tidak valid (f1 >= f0 dan jumlah frame \
+                         <= 10001)",
+                        line, f0, f1, step));
                 }
                 if let Some(parent) = std::path::Path::new(prefix).parent() {
                     if !parent.as_os_str().is_empty() {
@@ -773,6 +995,26 @@ fn opt_num(tok: &[&str], key: &str, line: usize)
         None => Ok(None),
     }
 }
+/// Resolusi dari opsi `width w height h` (default 640x480),
+/// divalidasi sama seperti render biasa.
+fn opt_resolusi(tok: &[&str], line: usize, konteks: &str)
+    -> Result<(usize, usize), String> {
+    let w = opt_num(tok, "width", line)?.unwrap_or(640.0);
+    let h = opt_num(tok, "height", line)?.unwrap_or(480.0);
+    if w.fract() != 0.0 || h.fract() != 0.0 {
+        return Err(format!(
+            "baris {}: resolusi {} harus bilangan bulat (dapat {}x{})",
+            line, konteks, w, h));
+    }
+    let w = if w < 0.0 { 0 } else { w.min(1e9) as usize };
+    let h = if h < 0.0 { 0 } else { h.min(1e9) as usize };
+    cek_resolusi(w, h, line, konteks)
+}
+
+fn opt_exposure(tok: &[&str], line: usize) -> Result<f64, String> {
+    cek_exposure(opt_num(tok, "exposure", line)?.unwrap_or(1.0), line)
+}
+
 /// Rentang frame simulasi: opsi `frames f0 f1`, default range anim.
 fn frames_arg(st: &State, tok: &[&str], line: usize)
     -> Result<(f64, usize), String> {
@@ -780,14 +1022,25 @@ fn frames_arg(st: &State, tok: &[&str], line: usize)
         Some(p) => {
             let f0 = num(tok, p + 1, line)?;
             let f1 = num(tok, p + 2, line)?;
-            if f1 < f0 {
-                return Err(format!("baris {}: frames f1 < f0", line));
+            if f1 < f0 || f1 - f0 > 10_000.0 {
+                return Err(format!(
+                    "baris {}: frames {}..{} tidak valid (f1 >= f0 dan \
+                     jumlah frame <= 10001)",
+                    line, f0, f1));
             }
             Ok((f0, (f1 - f0) as usize + 1))
         }
-        None => Ok((st.scene.anim.frame_start,
-                    (st.scene.anim.frame_end
-                     - st.scene.anim.frame_start) as usize + 1)),
+        None => {
+            let (f0, f1) = (st.scene.anim.frame_start,
+                            st.scene.anim.frame_end);
+            if f1 < f0 || f1 - f0 > 10_000.0 {
+                return Err(format!(
+                    "baris {}: rentang anim {}..{} tidak valid untuk \
+                     simulasi (jumlah frame <= 10001)",
+                    line, f0, f1));
+            }
+            Ok((f0, (f1 - f0) as usize + 1))
+        }
     }
 }
 
@@ -800,6 +1053,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             if st.scene.get(name).is_some() {
                 return Err(format!("baris {}: nama '{}' sudah dipakai", line, name));
             }
+            cek_ukuran_mesh(st, line, cmd,
+                mesh.vertices.len() as u128,
+                mesh.faces.len() as u128, (0, 0))?;
             if let Some(off) = at_offset(tok, line)? {
                 mesh.translate(st.snap_vec(off));
             }
@@ -823,40 +1079,100 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
     }
 
     match cmd {
-        "box" => add_object!(prim::box_mesh(name,
-            num(tok, 2, line)? * unit, num(tok, 3, line)? * unit,
-            num(tok, 4, line)? * unit)),
+        // Primitif: dimensi > 0 dan estimasi vertex/face dicek
+        // SEBELUM alokasi (sphere seg/rings raksasa = error cepat,
+        // bukan OOM).
+        "box" => {
+            let (w, d, h) = (
+                dimensi(num(tok, 2, line)? * unit, line, "lebar box")?,
+                dimensi(num(tok, 3, line)? * unit, line, "kedalaman box")?,
+                dimensi(num(tok, 4, line)? * unit, line, "tinggi box")?);
+            cek_ukuran_mesh(st, line, "box", 8, 12, (0, 0))?;
+            add_object!(prim::box_mesh(name, w, d, h))
+        }
         "cylinder" => {
-            let seg = tok.get(4).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(32)).unwrap_or(32);
-            add_object!(prim::cylinder(name,
-                num(tok, 2, line)? * unit, num(tok, 3, line)? * unit, seg))
+            let r = dimensi(num(tok, 2, line)? * unit, line,
+                            "radius cylinder")?;
+            let h = dimensi(num(tok, 3, line)? * unit, line,
+                            "tinggi cylinder")?;
+            let seg = seg_arg(tok, 4, 32, 3, line,
+                              "segmen cylinder")? as u128;
+            cek_ukuran_mesh(st, line, "cylinder",
+                            2 * seg + 2, 4 * seg, (0, 0))?;
+            add_object!(prim::cylinder(name, r, h, seg as usize))
         }
         "sphere" => {
-            let seg = tok.get(3).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(32)).unwrap_or(32);
-            let rings = tok.get(4).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(16)).unwrap_or(16);
-            add_object!(prim::sphere(name, num(tok, 2, line)? * unit, seg, rings))
+            let r = dimensi(num(tok, 2, line)? * unit, line,
+                            "radius sphere")?;
+            let seg = seg_arg(tok, 3, 32, 3, line,
+                              "segmen sphere")? as u128;
+            let rings = seg_arg(tok, 4, 16, 2, line,
+                                "rings sphere")? as u128;
+            cek_ukuran_mesh(st, line, "sphere",
+                            seg * (rings - 1) + 2,
+                            2 * seg * (rings - 1), (0, 0))?;
+            add_object!(prim::sphere(name, r, seg as usize,
+                                     rings as usize))
         }
         "cone" => {
-            let seg = tok.get(4).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(32)).unwrap_or(32);
-            add_object!(prim::cone(name,
-                num(tok, 2, line)? * unit, num(tok, 3, line)? * unit, seg))
+            let r = dimensi(num(tok, 2, line)? * unit, line,
+                            "radius cone")?;
+            let h = dimensi(num(tok, 3, line)? * unit, line,
+                            "tinggi cone")?;
+            let seg = seg_arg(tok, 4, 32, 3, line,
+                              "segmen cone")? as u128;
+            cek_ukuran_mesh(st, line, "cone", seg + 2, 2 * seg, (0, 0))?;
+            add_object!(prim::cone(name, r, h, seg as usize))
         }
-        "plane" => add_object!(prim::plane(name,
-            num(tok, 2, line)? * unit, num(tok, 3, line)? * unit)),
+        "plane" => {
+            let w = dimensi(num(tok, 2, line)? * unit, line,
+                            "lebar plane")?;
+            let d = dimensi(num(tok, 3, line)? * unit, line,
+                            "kedalaman plane")?;
+            cek_ukuran_mesh(st, line, "plane", 4, 2, (0, 0))?;
+            add_object!(prim::plane(name, w, d))
+        }
         "torus" => {
-            let seg = tok.get(4).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(48)).unwrap_or(48);
-            let sides = tok.get(5).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(24)).unwrap_or(24);
-            add_object!(prim::torus(name,
-                num(tok, 2, line)? * unit, num(tok, 3, line)? * unit, seg, sides))
+            let major = dimensi(num(tok, 2, line)? * unit, line,
+                                "radius mayor torus")?;
+            let minor = dimensi(num(tok, 3, line)? * unit, line,
+                                "radius minor torus")?;
+            let seg = seg_arg(tok, 4, 48, 3, line,
+                              "segmen torus")? as u128;
+            let sides = seg_arg(tok, 5, 24, 3, line,
+                                "sisi torus")? as u128;
+            cek_ukuran_mesh(st, line, "torus",
+                            seg * sides, 2 * seg * sides, (0, 0))?;
+            add_object!(prim::torus(name, major, minor,
+                                    seg as usize, sides as usize))
         }
         "move" | "rotate" | "scale" | "color" => {
             let v = [num(tok, 2, line)?, num(tok, 3, line)?, num(tok, 4, line)?];
+            if cmd == "scale" {
+                for (i, sumbu) in ["x", "y", "z"].iter().enumerate() {
+                    // Skala 0 meratakan objek (volume 0, manifold
+                    // rusak), negatif membalik winding; cermin
+                    // punya perintah mirror tersendiri.
+                    positif(v[i], line,
+                            &format!("skala {} (langkah di-rollback)",
+                                     sumbu))?;
+                }
+                if let Some(o) = st.scene.get(name) {
+                    let (mn, mx) = o.mesh.bbox();
+                    let terjauh = mn.iter().chain(mx.iter())
+                        .fold(0.0f64, |a, c| a.max(c.abs()));
+                    let terbesar = v.iter()
+                        .fold(0.0f64, |a, c| a.max(c.abs()));
+                    if !(terjauh * terbesar).is_finite()
+                        || terjauh * terbesar > 1e12 {
+                        return Err(format!(
+                            "baris {}: skala {:?} terlalu besar untuk \
+                             objek '{}' (koordinat hasil melebihi 1e12); \
+                             langkah di-rollback",
+                            line, v, name));
+                    }
+                }
+            }
             let snapped = st.snap_vec(v);
             let o = st.scene.get_mut(name).ok_or_else(||
                 format!("baris {}: objek '{}' tidak ada", line, name))?;
@@ -878,6 +1194,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             }
             let mut o = st.scene.get(name).ok_or_else(||
                 format!("baris {}: objek '{}' tidak ada", line, name))?.clone();
+            cek_ukuran_mesh(st, line, "duplicate",
+                o.mesh.vertices.len() as u128,
+                o.mesh.faces.len() as u128, (0, 0))?;
             o.name = new_name.to_string();
             st.scene.objects.push(o);
             st.log.push(format!("duplicate {} -> {}", name, new_name));
@@ -915,6 +1234,17 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     "baris {}: hasil {} '{}' BUKAN manifold tertutup ({} edge terbuka, {} edge rusak) - langkah ditolak",
                     line, cmd, name, aud.open_edges, aud.bad_edges));
             }
+            cek_ukuran_mesh(st, line, cmd,
+                mesh.vertices.len() as u128,
+                mesh.faces.len() as u128,
+                (a_obj.mesh.vertices.len() as u128
+                 + st.scene.get(b_name)
+                     .map(|o| o.mesh.vertices.len() as u128)
+                     .unwrap_or(0),
+                 a_obj.mesh.faces.len() as u128
+                 + st.scene.get(b_name)
+                     .map(|o| o.mesh.faces.len() as u128)
+                     .unwrap_or(0)))?;
             st.scene.remove(a_name);
             st.scene.remove(b_name);
             let mut obj = Object::new(name, mesh);
@@ -936,6 +1266,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
         }
         "extrude" | "inset" => {
             let amount = num(tok, 2, line)?;
+            if amount == 0.0 {
+                return Err(format!(
+                    "baris {}: {} amount tidak boleh 0", line, cmd));
+            }
             // Seleksi bebas: `face 0,1,2` atau `group <nama>`;
             // tanpa itu region menghadap sumbu [x|y|z] (default z).
             let sel: Option<Vec<usize>> = match tok.get(3).copied() {
@@ -989,9 +1323,19 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             }
         }
         "bevel" => {
-            let width = num(tok, 2, line)?;
-            let segments = tok.get(3)
-                .map(|t| t.parse::<usize>().unwrap_or(1)).unwrap_or(1);
+            let width = positif(num(tok, 2, line)?, line,
+                                "lebar bevel")?;
+            let segments = seg_arg(tok, 3, 1, 1, line,
+                                   "segmen bevel")?;
+            if segments > 64 {
+                return Err(format!(
+                    "baris {}: segmen bevel harus <= 64 (dapat {})",
+                    line, segments));
+            }
+            let (v, f) = ukuran_objek(st, name);
+            cek_operasi(st, line, "bevel", name,
+                        v * (segments as u128 + 2),
+                        f * (2 * segments as u128 + 2))?;
             with_obj!(|o: &mut Object| {
                 // segments >= 2 = profil busur sejati; 1 = chamfer.
                 let r = if segments >= 2 {
@@ -1003,8 +1347,15 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             })
         }
         "subdivide" => {
-            let levels = tok.get(2)
-                .map(|t| t.parse::<usize>().unwrap_or(1)).unwrap_or(1);
+            let levels = seg_arg(tok, 2, 1, 1, line,
+                                 "level subdivide")?;
+            // Tiap level: face x4. Cek sebelum alokasi supaya
+            // subdivide berulang/level raksasa error, bukan OOM.
+            let (v, f) = ukuran_objek(st, name);
+            let kali = 4u128.saturating_pow(levels.min(64) as u32);
+            cek_operasi(st, line, "subdivide", name,
+                        v + f.saturating_mul(kali) / 2,
+                        f.saturating_mul(kali))?;
             with_obj!(|o: &mut Object| { ops::subdivide_linear(&mut o.mesh, levels); Ok(()) })
         }
         "subdivision" | "smooth" => {
@@ -1022,6 +1373,15 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                             line, other))?,
                 }
             }
+            if levels == 0 {
+                return Err(format!(
+                    "baris {}: level subdivision harus >= 1", line));
+            }
+            let (v, f) = ukuran_objek(st, name);
+            let kali = 4u128.saturating_pow(levels.min(64) as u32);
+            cek_operasi(st, line, "subdivision", name,
+                        v + f.saturating_mul(kali) / 2,
+                        f.saturating_mul(kali))?;
             with_obj!(|o: &mut Object| {
                 if cc { ops::subdivision_cc(&mut o.mesh, levels); }
                 else { ops::subdivision_smooth(&mut o.mesh, levels); }
@@ -1046,24 +1406,45 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             let axis = axis_arg(tok, 2, line)?;
             let pos = tok.get(3).map(|_| num(tok, 3, line)).transpose()?
                 .unwrap_or(0.0);
+            let (v, f) = ukuran_objek(st, name);
+            cek_operasi(st, line, "mirror", name, 2 * v, 2 * f)?;
             with_obj!(|o: &mut Object| { ops::mirror(&mut o.mesh, axis, pos); Ok(()) })
         }
         "array" => {
             let count = tok.get(2).and_then(|t| t.parse::<usize>().ok())
-                .ok_or_else(|| format!("baris {}: array butuh count", line))?;
+                .filter(|c| *c >= 1)
+                .ok_or_else(|| format!(
+                    "baris {}: array butuh count bilangan bulat >= 1",
+                    line))?;
             let offset = [num(tok, 3, line)?, num(tok, 4, line)?,
                           num(tok, 5, line)?];
+            let (v, f) = ukuran_objek(st, name);
+            cek_operasi(st, line, "array", name,
+                        v * count as u128, f * count as u128)?;
             with_obj!(|o: &mut Object| { ops::array(&mut o.mesh, count, offset); Ok(()) })
         }
         "solidify" => {
             let thickness = num(tok, 2, line)?;
+            if thickness == 0.0 {
+                return Err(format!(
+                    "baris {}: solidify ketebalan tidak boleh 0", line));
+            }
+            let (v, f) = ukuran_objek(st, name);
+            cek_operasi(st, line, "solidify", name, 2 * v, 3 * f)?;
             with_obj!(|o: &mut Object| { ops::solidify(&mut o.mesh, thickness); Ok(()) })
         }
         "screw" => {
             let angle = num(tok, 2, line)?;
             let steps = tok.get(3).and_then(|t| t.parse::<usize>().ok())
-                .ok_or_else(|| format!("baris {}: screw butuh steps", line))?;
+                .filter(|c| *c >= 1)
+                .ok_or_else(|| format!(
+                    "baris {}: screw butuh steps bilangan bulat >= 1",
+                    line))?;
             let height = num(tok, 4, line)?;
+            let (v, f) = ukuran_objek(st, name);
+            cek_operasi(st, line, "screw", name,
+                        v * (steps as u128 + 1),
+                        f + 2 * v * steps as u128)?;
             with_obj!(|o: &mut Object| ops::screw(&mut o.mesh, angle, steps, height)
                 .map_err(|e| format!("baris {}: {}", line, e)))
         }
@@ -1077,17 +1458,34 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             for i in 0..4 {
                 for k in 0..3 { p[i][k] = num(tok, 2 + i * 3 + k, line)? * unit; }
             }
-            let seg = tok.get(14).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(32)).unwrap_or(32);
-            let radius = tok.get(15).filter(|t| **t != "at")
-                .map(|_| num(tok, 15, line)).transpose()?.unwrap_or(0.1) * unit;
-            let sides = tok.get(16).filter(|t| **t != "at")
-                .map(|t| t.parse::<usize>().unwrap_or(12)).unwrap_or(12);
-            add_object!(ops::bezier_tube(name, p, seg, radius, sides))
+            for titik in p.iter().flatten() {
+                if !titik.is_finite() || titik.abs() > 1e12 {
+                    return Err(format!(
+                        "baris {}: titik kontrol curve terlalu besar \
+                         ({})",
+                        line, titik));
+                }
+            }
+            let seg = seg_arg(tok, 14, 32, 2, line,
+                              "segmen curve")? as u128;
+            let radius = dimensi(
+                tok.get(15).filter(|t| **t != "at")
+                    .map(|_| num(tok, 15, line)).transpose()?
+                    .unwrap_or(0.1) * unit,
+                line, "radius curve")?;
+            let sides = seg_arg(tok, 16, 12, 3, line,
+                                "sisi curve")? as u128;
+            cek_ukuran_mesh(st, line, "curve",
+                            (seg + 1) * sides + 2,
+                            2 * seg * sides + 2 * sides, (0, 0))?;
+            add_object!(ops::bezier_tube(name, p, seg as usize,
+                                         radius, sides as usize))
         }
         "text" | "textstroke" => {
-            let size = num(tok, 2, line)? * unit;
-            let depth = num(tok, 3, line)? * unit;
+            let size = dimensi(num(tok, 2, line)? * unit, line,
+                               "tinggi teks")?;
+            let depth = dimensi(num(tok, 3, line)? * unit, line,
+                                "tebal teks")?;
             let mut rest = text;
             for _ in 0..4 {
                 rest = rest.trim_start();
@@ -1100,6 +1498,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             if content.is_empty() {
                 return Err(format!("baris {}: text butuh isi teks", line));
             }
+            let nchar = content.chars().count() as u128;
+            cek_ukuran_mesh(st, line, cmd,
+                            nchar * 300, nchar * 450, (0, 0))?;
             let mesh = if cmd == "textstroke" {
                 ops::text3d_stroke(name, content, size, depth)
             } else {
@@ -1110,8 +1511,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
         "textttf" => {
             let font_path = tok.get(2).copied().ok_or_else(|| format!(
                 "baris {}: textttf butuh path font .ttf", line))?;
-            let size = num(tok, 3, line)? * unit;
-            let depth = num(tok, 4, line)? * unit;
+            let size = dimensi(num(tok, 3, line)? * unit, line,
+                               "tinggi teks")?;
+            let depth = dimensi(num(tok, 4, line)? * unit, line,
+                                "tebal teks")?;
             let mut rest = text;
             for _ in 0..5 {
                 rest = rest.trim_start();
@@ -1124,6 +1527,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             if content.is_empty() {
                 return Err(format!("baris {}: textttf butuh isi teks", line));
             }
+            let nchar = content.chars().count() as u128;
+            cek_ukuran_mesh(st, line, "textttf",
+                            nchar * 2000, nchar * 3000, (0, 0))?;
             let font = std::fs::read(font_path).map_err(|e| format!(
                 "baris {}: gagal baca font {}: {}", line, font_path, e))?;
             let mesh = crate::perbaikan2_media::text_ttf_mesh(
@@ -1144,6 +1550,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     return Err(format!("baris {}: nama '{}' sudah dipakai",
                                        line, new_name));
                 }
+                cek_ukuran_mesh(st, line, "import",
+                    obj.mesh.vertices.len() as u128,
+                    obj.mesh.faces.len() as u128, (0, 0))?;
                 obj.name = new_name;
                 st.log.push(format!("import {} (dari {}): {}",
                                     obj.name, path, audit(&obj.mesh).summary()));
@@ -1165,7 +1574,7 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             Ok(())
         }
         "snap" => {
-            let grid = num(tok, 2, line)?;
+            let grid = positif(num(tok, 2, line)?, line, "grid snap")?;
             with_obj!(|o: &mut Object| { ops::snap(&mut o.mesh, grid); Ok(()) })
         }
         "collection" | "layer" => {
@@ -1198,7 +1607,14 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         i += 4;
                     }
                     "fov" => {
-                        st.scene.camera.fov_deg = num(tok, i + 1, line)?;
+                        let fov = num(tok, i + 1, line)?;
+                        if !(fov > 0.0 && fov < 180.0) {
+                            return Err(format!(
+                                "baris {}: fov kamera harus 0 < fov \
+                                 < 180 derajat (dapat {})",
+                                line, fov));
+                        }
+                        st.scene.camera.fov_deg = fov;
                         i += 2;
                     }
                     other => return Err(format!(
@@ -1239,7 +1655,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         i += 4;
                     }
                     "energy" => {
-                        light.energy = num(tok, i + 1, line)?;
+                        light.energy = nonnegatif(
+                            num(tok, i + 1, line)?, line,
+                            "energy lampu")?;
                         i += 2;
                     }
                     "dir" => {
@@ -1248,7 +1666,14 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         i += 4;
                     }
                     "angle" => {
-                        light.angle_deg = num(tok, i + 1, line)?;
+                        let a = num(tok, i + 1, line)?;
+                        if !(a > 0.0 && a <= 180.0) {
+                            return Err(format!(
+                                "baris {}: angle spot harus 0 < angle \
+                                 <= 180 derajat (dapat {})",
+                                line, a));
+                        }
+                        light.angle_deg = a;
                         i += 2;
                     }
                     other => return Err(format!(
@@ -1451,12 +1876,22 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             while i < tok.len() {
                 match tok[i] {
                     "range" => {
-                        st.scene.anim.frame_start = num(tok, i + 1, line)?;
-                        st.scene.anim.frame_end = num(tok, i + 2, line)?;
+                        let (f0, f1) = (num(tok, i + 1, line)?,
+                                        num(tok, i + 2, line)?);
+                        if f1 < f0 || f1 - f0 > 100_000.0 {
+                            return Err(format!(
+                                "baris {}: anim range {}..{} tidak \
+                                 valid (f1 >= f0, rentang <= 100000 \
+                                 frame)",
+                                line, f0, f1));
+                        }
+                        st.scene.anim.frame_start = f0;
+                        st.scene.anim.frame_end = f1;
                         i += 3;
                     }
                     "fps" => {
-                        st.scene.anim.fps = num(tok, i + 1, line)?;
+                        st.scene.anim.fps =
+                            cek_fps(num(tok, i + 1, line)?, line)?;
                         i += 2;
                     }
                     "loop" => {
@@ -1545,6 +1980,12 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             let mut set = Vec::new();
             for ch in ["loc", "rot", "scale"] {
                 if let Some(v) = vec_arg(tok, ch, line)? {
+                    if ch == "scale" {
+                        for (i, sumbu) in ["x", "y", "z"].iter().enumerate() {
+                            positif(v[i], line, &format!(
+                                "skala keyframe {}", sumbu))?;
+                        }
+                    }
                     st.scene.anim.set_key(name, ch, frame, v.to_vec(), ease);
                     set.push(ch.to_string());
                 }
@@ -1756,8 +2197,15 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         "baris {}: fcurve insert butuh kanal", line))?;
                     let mut values = Vec::new();
                     for t in &tok[5..] {
-                        values.push(t.parse::<f64>().map_err(|_| format!(
-                            "baris {}: '{}' bukan angka", line, t))?);
+                        let v = t.parse::<f64>().map_err(|_| format!(
+                            "baris {}: '{}' bukan angka", line, t))?;
+                        if !v.is_finite() {
+                            return Err(format!(
+                                "baris {}: '{}' bukan angka berhingga \
+                                 (nan/inf tidak diterima)",
+                                line, t));
+                        }
+                        values.push(v);
                     }
                     if values.is_empty() {
                         return Err(format!(
@@ -2099,9 +2547,14 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 return Err(format!(
                     "baris {}: nama '{}' sudah dipakai", line, name));
             }
-            let (w, h) = (num(tok, 2, line)?, num(tok, 3, line)?);
-            let nx = num(tok, 4, line)? as usize;
-            let ny = num(tok, 5, line)? as usize;
+            let (w, h) = (dimensi(num(tok, 2, line)?, line,
+                                  "lebar cloth")?,
+                          dimensi(num(tok, 3, line)?, line,
+                                  "tinggi cloth")?);
+            let nx = cek_jumlah(num(tok, 4, line)?, line,
+                                "cloth nx", 80)?;
+            let ny = cek_jumlah(num(tok, 5, line)?, line,
+                                "cloth ny", 80)?;
             if nx == 0 || ny == 0 || nx > 80 || ny > 80 {
                 return Err(format!(
                     "baris {}: cloth nx/ny harus 1..80", line));
@@ -2510,36 +2963,66 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         "input" => GeoNodeKind::Input { object: arg(5)? },
                         "distribute" => GeoNodeKind::Distribute {
                             input: arg(5)?,
-                            count: opt_num(tok, "count", line)?
-                                .unwrap_or(20.0) as usize,
+                            count: cek_jumlah(
+                                opt_num(tok, "count", line)?
+                                    .unwrap_or(20.0),
+                                line, "geonodes distribute count",
+                                100_000)?,
                             seed: opt_num(tok, "seed", line)?
                                 .unwrap_or(42.0) as u64,
                         },
-                        "grid" => GeoNodeKind::Grid {
-                            nx: num(tok, 5, line)? as usize,
-                            ny: num(tok, 6, line)? as usize,
-                            spacing: opt_num(tok, "spacing", line)?
-                                .unwrap_or(1.0),
-                            z: opt_num(tok, "z", line)?.unwrap_or(0.0),
-                        },
+                        "grid" => {
+                            let nx = cek_jumlah(num(tok, 5, line)?,
+                                line, "geonodes grid nx", 1000)?;
+                            let ny = cek_jumlah(num(tok, 6, line)?,
+                                line, "geonodes grid ny", 1000)?;
+                            if nx * ny > 1_000_000 {
+                                return Err(format!(
+                                    "baris {}: geonodes grid {}x{} \
+                                     terlalu besar (titik <= 1000000)",
+                                    line, nx, ny));
+                            }
+                            GeoNodeKind::Grid {
+                                nx, ny,
+                                spacing: positif(
+                                    opt_num(tok, "spacing", line)?
+                                        .unwrap_or(1.0),
+                                    line, "geonodes grid spacing")?,
+                                z: opt_num(tok, "z", line)?
+                                    .unwrap_or(0.0),
+                            }
+                        }
                         "instance" => GeoNodeKind::Instance {
                             points: arg(5)?, object: arg(6)?,
-                            scale: opt_num(tok, "scale", line)?
-                                .unwrap_or(1.0),
-                            random_scale: opt_num(tok, "random", line)?
-                                .unwrap_or(0.0),
+                            scale: positif(
+                                opt_num(tok, "scale", line)?
+                                    .unwrap_or(1.0),
+                                line, "skala geonodes instance")?,
+                            random_scale: nonnegatif(
+                                opt_num(tok, "random", line)?
+                                    .unwrap_or(0.0),
+                                line, "geonodes instance random")?,
                             seed: opt_num(tok, "seed", line)?
                                 .unwrap_or(7.0) as u64,
                         },
-                        "transform" => GeoNodeKind::Transform {
-                            input: arg(5)?,
-                            move_: vec_arg(tok, "move", line)?
-                                .unwrap_or([0.0; 3]),
-                            rotate: vec_arg(tok, "rotate", line)?
-                                .unwrap_or([0.0; 3]),
-                            scale: vec_arg(tok, "scale", line)?
-                                .unwrap_or([1.0; 3]),
-                        },
+                        "transform" => {
+                            let scale = vec_arg(tok, "scale", line)?
+                                .unwrap_or([1.0; 3]);
+                            for (i, sumbu) in ["x", "y", "z"]
+                                .iter().enumerate() {
+                                positif(scale[i], line, &format!(
+                                    "skala geonodes transform {}",
+                                    sumbu))?;
+                            }
+                            GeoNodeKind::Transform {
+                                input: arg(5)?,
+                                move_: vec_arg(tok, "move", line)?
+                                    .unwrap_or([0.0; 3]),
+                                rotate: vec_arg(tok, "rotate", line)?
+                                    .unwrap_or([0.0; 3]),
+                                scale,
+                            }
+                        }
                         "join" => GeoNodeKind::Join {
                             a: arg(5)?, b: arg(6)? },
                         "boolean" => GeoNodeKind::Boolean {
@@ -2576,6 +3059,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     let mesh = graph.evaluate(&|n| scene_ref.get(n)
                         .map(|o| o.mesh.clone()))
                         .map_err(|e| format!("baris {}: {}", line, e))?;
+                    cek_operasi(st, line, "geonodes output", name,
+                        mesh.vertices.len() as u128,
+                        mesh.faces.len() as u128)?;
                     st.geo.insert(name.to_string(), graph);
                     if let Some(o) = st.scene.get_mut(name) {
                         o.mesh = mesh;
@@ -2604,32 +3090,33 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         tok.get(i).map(|s| s.to_string()).ok_or_else(||
                             format!("baris {}: argumen comp kurang", line))
                     };
-                    let size = |tok: &[&str]| -> (usize, usize) {
-                        let w = opt_num(tok, "width", line).ok().flatten()
-                            .unwrap_or(640.0) as usize;
-                        let h = opt_num(tok, "height", line).ok().flatten()
-                            .unwrap_or(480.0) as usize;
-                        (w, h)
+                    let size = |tok: &[&str]|
+                        -> Result<(usize, usize), String> {
+                        opt_resolusi(tok, line, "comp")
                     };
                     let kind = match kind_name {
                         "render" => {
-                            let (w, h) = size(tok);
+                            let (w, h) = size(tok)?;
                             CompNodeKind::Render {
                                 pathtrace: tok.contains(&"pathtrace"),
                                 width: w, height: h,
-                                samples: opt_num(tok, "samples", line)?
-                                    .unwrap_or(32.0) as usize,
+                                samples: cek_jumlah(
+                                    opt_num(tok, "samples", line)?
+                                        .unwrap_or(32.0),
+                                    line, "comp samples", 100_000)?,
                             }
                         }
                         "grease" => {
-                            let (w, h) = size(tok);
+                            let (w, h) = size(tok)?;
                             CompNodeKind::Grease { width: w, height: h,
                                 frame: opt_num(tok, "frame", line)? }
                         }
                         "blur" => CompNodeKind::Blur {
                             input: arg(4)?,
-                            radius: opt_num(tok, "radius", line)?
-                                .unwrap_or(3.0) as usize,
+                            radius: cek_jumlah(
+                                opt_num(tok, "radius", line)?
+                                    .unwrap_or(3.0),
+                                line, "comp blur radius", 512)?,
                         },
                         "glare" => CompNodeKind::Glare {
                             input: arg(4)?,
@@ -2637,8 +3124,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                                 .unwrap_or(0.8),
                             strength: opt_num(tok, "strength", line)?
                                 .unwrap_or(1.0),
-                            radius: opt_num(tok, "radius", line)?
-                                .unwrap_or(6.0) as usize,
+                            radius: cek_jumlah(
+                                opt_num(tok, "radius", line)?
+                                    .unwrap_or(6.0),
+                                line, "comp glare radius", 512)?,
                         },
                         "colorbalance" => CompNodeKind::ColorBalance {
                             input: arg(4)?,
@@ -2678,11 +3167,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         "baris {}: comp output butuh id", line))?;
                     let path = tok.get(3).copied().ok_or_else(|| format!(
                         "baris {}: comp output butuh path .png", line))?;
+                    let exposure = opt_exposure(tok, line)?;
                     st.comp.output = Some(id.to_string());
                     let ci = st.comp.evaluate(&st.scene, &st.grease)
                         .map_err(|e| format!("baris {}: {}", line, e))?;
-                    let exposure = opt_num(tok, "exposure", line)?
-                        .unwrap_or(1.0);
                     ci.img.save_png(path, exposure)
                         .map_err(|e| format!("baris {}: {}", line, e))?;
                     st.log.push(format!(
@@ -2740,7 +3228,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         };
                     st.grease.push(Stroke {
                         points,
-                        width: opt_num(tok, "width", line)?.unwrap_or(4.0),
+                        width: positif(
+                            opt_num(tok, "width", line)?.unwrap_or(4.0),
+                            line, "lebar stroke grease")?,
                         color: vec_arg(tok, "color", line)?
                             .unwrap_or([1.0, 1.0, 1.0]),
                         fill: tok.contains(&"fill"),
@@ -2771,10 +3261,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 "render" => {
                     let path = tok.get(2).copied().ok_or_else(|| format!(
                         "baris {}: grease render butuh path .png", line))?;
-                    let w = opt_num(tok, "width", line)?.unwrap_or(640.0)
-                        as usize;
-                    let h = opt_num(tok, "height", line)?.unwrap_or(480.0)
-                        as usize;
+                    let (w, h) = opt_resolusi(tok, line,
+                                              "grease render")?;
+                    let exposure = opt_exposure(tok, line)?;
                     let frame = opt_num(tok, "frame", line)?;
                     let mut ci = if tok.contains(&"over") {
                         let mut stt = RenderSettings::default();
@@ -2800,7 +3289,7 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     } else {
                         stage6::draw_strokes(&mut ci, &st.grease, frame);
                     }
-                    ci.img.save_png(path, 1.0)
+                    ci.img.save_png(path, exposure)
                         .map_err(|e| format!("baris {}: {}", line, e))?;
                     st.log.push(format!("grease render {}x{} -> {}",
                                         w, h, path));
@@ -2816,11 +3305,12 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                             "baris {}: grease anim rentang frame tidak valid",
                             line));
                     }
-                    let w = opt_num(tok, "width", line)?.unwrap_or(640.0)
-                        as usize;
-                    let h = opt_num(tok, "height", line)?.unwrap_or(480.0)
-                        as usize;
-                    let fps = opt_num(tok, "fps", line)?.unwrap_or(24.0);
+                    let (w, h) = opt_resolusi(tok, line,
+                                              "grease anim")?;
+                    let exposure = opt_exposure(tok, line)?;
+                    let fps = cek_fps(
+                        opt_num(tok, "fps", line)?.unwrap_or(24.0),
+                        line)?;
                     let over = tok.contains(&"over");
                     let base = if over {
                         let mut stt = RenderSettings::default();
@@ -2844,7 +3334,7 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                                                  Some(f as f64));
                         }
                         let path = format!("{}-{:04}.png", prefix, f);
-                        ci.img.save_png(&path, 1.0)
+                        ci.img.save_png(&path, exposure)
                             .map_err(|e| format!("baris {}: {}", line, e))?;
                         frames.push(ci.img);
                     }
@@ -2854,7 +3344,8 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     if let Some(p) = tok.iter().position(|t| *t == "gif") {
                         let gif = tok.get(p + 1).copied().ok_or_else(||
                             format!("baris {}: gif butuh path", line))?;
-                        let bytes = anim::encode_gif(&frames, fps, 1.0);
+                        let bytes = anim::encode_gif(&frames, fps,
+                                                     exposure);
                         std::fs::write(gif, &bytes).map_err(|e| format!(
                             "baris {}: gagal tulis GIF {}: {}",
                             line, gif, e))?;
@@ -2906,9 +3397,14 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         "baris {}: seq clip butuh path", line))?;
                     st.seq.clips.push(SeqClip {
                         path: path.to_string(),
-                        trim_start: opt_num(tok, "trim", line)?
-                            .unwrap_or(0.0),
-                        duration: opt_num(tok, "duration", line)?,
+                        trim_start: nonnegatif(
+                            opt_num(tok, "trim", line)?.unwrap_or(0.0),
+                            line, "seq clip trim")?,
+                        duration: match opt_num(tok, "duration", line)? {
+                            Some(d) => Some(positif(
+                                d, line, "seq clip duration")?),
+                            None => None,
+                        },
                     });
                     st.log.push(format!("seq clip #{} {}",
                                         st.seq.clips.len(), path));
@@ -2927,12 +3423,15 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     let path = tok.get(2).copied().ok_or_else(|| format!(
                         "baris {}: seq audio butuh path", line))?;
                     st.seq.audio = Some(path.to_string());
-                    st.seq.audio_fade_in =
-                        opt_num(tok, "fadein", line)?.unwrap_or(0.0);
-                    st.seq.audio_fade_out =
-                        opt_num(tok, "fadeout", line)?.unwrap_or(0.0);
-                    st.seq.audio_volume =
-                        opt_num(tok, "volume", line)?.unwrap_or(1.0);
+                    st.seq.audio_fade_in = nonnegatif(
+                        opt_num(tok, "fadein", line)?.unwrap_or(0.0),
+                        line, "seq audio fadein")?;
+                    st.seq.audio_fade_out = nonnegatif(
+                        opt_num(tok, "fadeout", line)?.unwrap_or(0.0),
+                        line, "seq audio fadeout")?;
+                    st.seq.audio_volume = nonnegatif(
+                        opt_num(tok, "volume", line)?.unwrap_or(1.0),
+                        line, "seq audio volume")?;
                     st.log.push(format!("seq audio {}", path));
                     Ok(())
                 }
@@ -2942,8 +3441,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                                  (fade/wipeleft/wiperight/wipeup/\
                                  wipedown/slideleft/slideright/\
                                  slideup/slidedown)", line))?;
-                    let dur = tok.get(3).map(|_| num(tok, 3, line))
-                        .transpose()?.unwrap_or(0.3);
+                    let dur = nonnegatif(
+                        tok.get(3).map(|_| num(tok, 3, line))
+                            .transpose()?.unwrap_or(0.3),
+                        line, "durasi seq transition")?;
                     let kind = stage6::SeqTransition::parse(kind_name)
                         .map_err(|e| format!("baris {}: {}", line, e))?;
                     st.seq.set_transition(kind, dur);
@@ -2953,7 +3454,8 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 }
                 "speed" => {
                     let clip = num(tok, 2, line)? as usize;
-                    let factor = num(tok, 3, line)?;
+                    let factor = positif(num(tok, 3, line)?, line,
+                                         "seq speed faktor")?;
                     if clip >= st.seq.clips.len() {
                         return Err(format!(
                             "baris {}: seq speed klip {} tidak ada \
@@ -2967,8 +3469,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 }
                 "speedramp" => {
                     let clip = num(tok, 2, line)? as usize;
-                    let from = num(tok, 3, line)?;
-                    let to = num(tok, 4, line)?;
+                    let from = positif(num(tok, 3, line)?, line,
+                                       "seq speedramp dari")?;
+                    let to = positif(num(tok, 4, line)?, line,
+                                     "seq speedramp ke")?;
                     if clip >= st.seq.clips.len() {
                         return Err(format!(
                             "baris {}: seq speedramp klip {} tidak ada \
@@ -2982,7 +3486,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     Ok(())
                 }
                 "crossfade" => {
-                    st.seq.crossfade = num(tok, 2, line)?;
+                    st.seq.crossfade = nonnegatif(num(tok, 2, line)?,
+                                                  line,
+                                                  "seq crossfade")?;
                     st.log.push(format!("seq crossfade {}s",
                                         st.seq.crossfade));
                     Ok(())
@@ -2990,11 +3496,22 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 "render" => {
                     let out = tok.get(2).copied().ok_or_else(|| format!(
                         "baris {}: seq render butuh path .mp4", line))?;
-                    let fps = opt_num(tok, "fps", line)?.unwrap_or(24.0);
-                    let w = opt_num(tok, "width", line)?.unwrap_or(640.0)
-                        as usize;
-                    let h = opt_num(tok, "height", line)?.unwrap_or(480.0)
-                        as usize;
+                    // Sequencer tidak punya exposure sendiri;
+                    // bila diberikan, tetap divalidasi supaya
+                    // nilai negatif tidak diam-diam diabaikan.
+                    if opt_num(tok, "exposure", line)?.is_some() {
+                        opt_exposure(tok, line)?;
+                        return Err(format!(
+                            "baris {}: seq render tidak mendukung \
+                             exposure (atur exposure saat render \
+                             klip sumbernya)",
+                            line));
+                    }
+                    let fps = cek_fps(
+                        opt_num(tok, "fps", line)?.unwrap_or(24.0),
+                        line)?;
+                    let (w, h) = opt_resolusi(tok, line,
+                                              "seq render")?;
                     let msg = stage6::render_sequencer(&st.seq, out, fps, w, h)
                         .map_err(|e| format!("baris {}: {}", line, e))?;
                     st.log.push(msg);
@@ -3026,6 +3543,12 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             if st.trackpoints.is_empty() {
                 return Err(format!(
                     "baris {}: track butuh trackpoint dulu", line));
+            }
+            if f1 < f0 || f1 - f0 > 10_000 {
+                return Err(format!(
+                    "baris {}: track rentang frame {}..{} tidak valid \
+                     (jumlah frame <= 10001)",
+                    line, f0, f1));
             }
             let mut frames = Vec::new();
             for f in f0..=f1 {
@@ -3213,8 +3736,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             // textttfkern <nama> <font.ttf> <tinggi> <tebal> <teks...>
             let font_path = tok.get(2).copied().ok_or_else(|| format!(
                 "baris {}: textttfkern butuh path font .ttf", line))?;
-            let size = num(tok, 3, line)? * unit;
-            let depth = num(tok, 4, line)? * unit;
+            let size = dimensi(num(tok, 3, line)? * unit, line,
+                               "tinggi teks")?;
+            let depth = dimensi(num(tok, 4, line)? * unit, line,
+                                "tebal teks")?;
             let mut rest = text;
             for _ in 0..5 {
                 rest = rest.trim_start();
@@ -3228,6 +3753,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 return Err(format!(
                     "baris {}: textttfkern butuh isi teks", line));
             }
+            let nchar = content.chars().count() as u128;
+            cek_ukuran_mesh(st, line, "textttfkern",
+                            nchar * 2000, nchar * 3000, (0, 0))?;
             let font = std::fs::read(font_path).map_err(|e| format!(
                 "baris {}: gagal baca font {}: {}", line, font_path, e))?;
             let (mesh, stats) = crate::perbaikan3::
@@ -3244,8 +3772,10 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
             // GSUB ligature + GPOS kerning asli dari font.
             let font_path = tok.get(2).copied().ok_or_else(|| format!(
                 "baris {}: textttfshape butuh path font .ttf", line))?;
-            let size = num(tok, 3, line)? * unit;
-            let depth = num(tok, 4, line)? * unit;
+            let size = dimensi(num(tok, 3, line)? * unit, line,
+                               "tinggi teks")?;
+            let depth = dimensi(num(tok, 4, line)? * unit, line,
+                                "tebal teks")?;
             let mut rest = text;
             for _ in 0..5 {
                 rest = rest.trim_start();
@@ -3259,6 +3789,9 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 return Err(format!(
                     "baris {}: textttfshape butuh isi teks", line));
             }
+            let nchar = content.chars().count() as u128;
+            cek_ukuran_mesh(st, line, "textttfshape",
+                            nchar * 2000, nchar * 3000, (0, 0))?;
             let font = std::fs::read(font_path).map_err(|e| format!(
                 "baris {}: gagal baca font {}: {}", line, font_path, e))?;
             let (mesh, stats) = crate::perbaikan2_media::

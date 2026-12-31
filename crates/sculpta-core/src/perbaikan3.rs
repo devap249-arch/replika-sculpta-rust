@@ -130,8 +130,13 @@ pub fn denoise_aov(img: &Image, albedo: &[[f64; 3]],
         .map(|p| clean(*p)).collect();
     const K: [f64; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0,
                          1.0 / 4.0, 1.0 / 16.0];
-    // Sigma albedo: beda albedo > ~0,15 dianggap tepi tekstur.
-    let sigma_a = 0.15 / strength.clamp(0.05, 4.0).sqrt();
+    // Sigma albedo: beda albedo > ~0,1 dianggap tepi tekstur.
+    // Albedo AOV adalah pola persis (bukan warna bernoise), jadi
+    // sigma bisa ketat: checker abu 0,65 vs 0,35 (beda 0,3)
+    // praktis tidak bocor antar sel, sedangkan area se-albedo
+    // tetap diratakan penuh. Sigma lama 0,15 masih membocorkan
+    // ~13% bobot melintasi tepi checker kontras sedang.
+    let sigma_a = 0.10 / strength.clamp(0.05, 4.0).sqrt();
     let inv_2sa2 = 1.0 / (2.0 * sigma_a * sigma_a);
     for iter in 0..4 {
         let step = 1i64 << iter;
