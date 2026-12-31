@@ -90,7 +90,7 @@ fn denoise_terintegrasi_pathtrace() {
     scene.objects.push(panel);
     scene.camera = Camera { position: [0.0, -7.0, 4.0],
                             target: [0.0, 0.0, 0.8],
-                            up: [0.0, 0.0, 1.0], fov_deg: 50.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 50.0, ..Camera::default() };
     let mut s = settings(64, 48);
     s.samples = 8;
     s.bounces = 5;
@@ -222,7 +222,7 @@ fn tekstur_gambar_raster_dan_pathtrace() {
     scene.objects.push(obj);
     scene.camera = Camera { position: [0.0, 0.0, 7.0],
                             target: [0.0, 0.0, 0.0],
-                            up: [0.0, 1.0, 0.0], fov_deg: 40.0 };
+                            up: [0.0, 1.0, 0.0], fov_deg: 40.0, ..Camera::default() };
     let mut sun = Light::sun([0.0, 0.0, -1.0]);
     sun.energy = 3.0;
     scene.lights = vec![sun];
@@ -251,7 +251,7 @@ fn metal_scene(roughness: f64, with_sun: bool) -> Scene {
     scene.objects.push(ball);
     scene.camera = Camera { position: [0.0, -5.0, 1.5],
                             target: [0.0, 0.0, 0.0],
-                            up: [0.0, 0.0, 1.0], fov_deg: 40.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 40.0, ..Camera::default() };
     if with_sun {
         let mut sun = Light::sun([0.3, 0.8, -0.55]);
         sun.energy = 3.0;
@@ -316,7 +316,7 @@ fn shadow_scene(light: Light) -> Scene {
     scene.objects.push(Object::new("balok", box_mesh));
     scene.camera = Camera { position: [0.0, -9.0, 7.0],
                             target: [0.0, 0.0, 0.0],
-                            up: [0.0, 0.0, 1.0], fov_deg: 50.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 50.0, ..Camera::default() };
     scene.lights = vec![light];
     scene
 }
@@ -377,7 +377,7 @@ fn ao_radius_mengubah_hasil() {
     scene.objects.push(Object::new("bola", ball_mesh));
     scene.camera = Camera { position: [5.0, -5.0, 4.0],
                             target: [0.0, 0.0, 0.6],
-                            up: [0.0, 0.0, 1.0], fov_deg: 45.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 45.0, ..Camera::default() };
     let mut sun = Light::sun([-0.4, 0.3, -1.0]);
     sun.energy = 2.5;
     scene.lights = vec![sun];

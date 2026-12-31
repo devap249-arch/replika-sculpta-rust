@@ -195,7 +195,7 @@ fn uv_editor_dan_paint_dan_texture() {
     let mut scene = r.scene.clone();
     scene.camera = Camera { position: [0.0, -0.01, 7.0],
                             target: [0.0, 0.0, 0.0],
-                            up: [0.0, 0.0, 1.0], fov_deg: 40.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 40.0, ..Camera::default() };
     scene.lights = vec![Light::sun([0.2, 0.2, -1.0])];
     let mut s = settings(120, 90);
     s.shadows = false;

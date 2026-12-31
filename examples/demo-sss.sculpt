@@ -1,0 +1,25 @@
+# Demo SSS (subsurface scattering): bola lilin/kulit diterangi
+# dari belakang — cahaya menembus material dan keluar kemerahan,
+# bukan hitam seperti diffuse biasa. Bola kanan tanpa SSS
+# sebagai pembanding.
+# material: sss kekuatan 0..1, ssscolor warna hamburan,
+# sssradius radius per kanal RGB, sssscale skala satuan dunia.
+plane lantai 20 20
+color lantai 0.35 0.33 0.32
+material lantai roughness 0.9
+
+sphere lilin 1 64 32 at -1.3 0 1
+color lilin 0.92 0.82 0.72
+material lilin roughness 0.55 sss 1 ssscolor 1 0.38 0.18 sssradius 1 0.6 0.4 sssscale 1.6
+
+sphere biasa 1 64 32 at 1.3 0 1
+color biasa 0.92 0.82 0.72
+material biasa roughness 0.55
+
+camera 0 -6.5 1.6 look 0 0 1 fov 42
+background 0.02 0.02 0.03
+light sun 0.15 -1 -0.25 energy 4
+light point -4 -4 4 energy 12 color 0.7 0.8 1
+
+render out/demo-sss-raster.png raster 800 600 aa 2
+render out/demo-sss-pathtrace.png pathtrace 640 480 samples 64

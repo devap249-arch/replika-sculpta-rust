@@ -452,8 +452,10 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
         bundle_obs: Vec::new() };
     let mut renders: Vec<String> = Vec::new();
 
-    for (ln, raw) in src.lines().enumerate() {
-        let line = ln + 1;
+    // Variabel + loop (let/for/repeat) diekspansi dulu.
+    let expanded = crate::script_expand::expand_script(src)?;
+    for (line, raw) in &expanded {
+        let line = *line;
         let text = raw.split('#').next().unwrap_or("").trim();
         if text.is_empty() { continue; }
         let tok: Vec<&str> = text.split_whitespace().collect();
@@ -572,6 +574,9 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                 let mut settings = RenderSettings::default();
                 let mut mode = "raster";
                 let mut alpha_out = false;
+                let (mut bloom, mut bloom_threshold,
+                     mut bloom_strength, mut bloom_radius) =
+                    (false, 0.6f64, 0.8f64, 6usize);
                 let mut i = 2;
                 while i < tok.len() {
                     match tok[i] {
@@ -652,6 +657,29 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                                 "ao-radius")?;
                             i += 2;
                         }
+                        "bloom" => {
+                            bloom = tok.get(i + 1)
+                                .map(|v| *v != "off").unwrap_or(true);
+                            i += 2;
+                        }
+                        "bloom-threshold" => {
+                            bloom_threshold = nonnegatif(
+                                num(&tok, i + 1, line)?, line,
+                                "bloom-threshold")?;
+                            i += 2;
+                        }
+                        "bloom-strength" => {
+                            bloom_strength = nonnegatif(
+                                num(&tok, i + 1, line)?, line,
+                                "bloom-strength")?;
+                            i += 2;
+                        }
+                        "bloom-radius" => {
+                            bloom_radius = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "bloom-radius", 128)?;
+                            i += 2;
+                        }
                         "alpha" => { alpha_out = true; i += 1; }
                         "smooth" => { settings.smooth = true; i += 1; }
                         "flat" => { settings.smooth = false; i += 1; }
@@ -697,6 +725,10 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                 } else {
                     render::render_raster(&scene, &settings)
                 };
+                let img = if bloom {
+                    stage6::apply_glare(&img, bloom_threshold,
+                                        bloom_strength, bloom_radius)
+                } else { img };
                 if let Some(parent) = std::path::Path::new(path).parent() {
                     if !parent.as_os_str().is_empty() {
                         let _ = std::fs::create_dir_all(parent);
@@ -757,6 +789,12 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                 let mut fps = st.scene.anim.fps;
                 let mut gif_path: Option<String> = None;
                 let mut mp4_path: Option<String> = None;
+                // Bloom compositor glare di pipeline animasi +
+                // cache frame tidak berubah (default aktif).
+                let (mut bloom, mut bloom_threshold,
+                     mut bloom_strength, mut bloom_radius) =
+                    (false, 0.6f64, 0.8f64, 6usize);
+                let mut cache = true;
                 let mut i = 4;
                 while i < tok.len() {
                     match tok[i] {
@@ -805,6 +843,34 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                                 "ao-radius")?;
                             i += 2;
                         }
+                        "bloom" => {
+                            bloom = tok.get(i + 1)
+                                .map(|v| *v != "off").unwrap_or(true);
+                            i += 2;
+                        }
+                        "bloom-threshold" => {
+                            bloom_threshold = nonnegatif(
+                                num(&tok, i + 1, line)?, line,
+                                "bloom-threshold")?;
+                            i += 2;
+                        }
+                        "bloom-strength" => {
+                            bloom_strength = nonnegatif(
+                                num(&tok, i + 1, line)?, line,
+                                "bloom-strength")?;
+                            i += 2;
+                        }
+                        "bloom-radius" => {
+                            bloom_radius = cek_jumlah(
+                                num(&tok, i + 1, line)?, line,
+                                "bloom-radius", 128)?;
+                            i += 2;
+                        }
+                        "cache" => {
+                            cache = tok.get(i + 1)
+                                .map(|v| *v != "off").unwrap_or(true);
+                            i += 2;
+                        }
                         other => {
                             if let (Ok(w), Ok(h)) = (other.parse::<usize>(),
                                 tok.get(i + 1).unwrap_or(&"")
@@ -846,6 +912,10 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                 let mut frames_img = Vec::new();
                 let mut frame = f0;
                 let mut count = 0usize;
+                let mut reused = 0usize;
+                let t_start = std::time::Instant::now();
+                let mut prev_sig: Option<u64> = None;
+                let mut prev_img: Option<render::Image> = None;
                 while frame <= f1 + 1e-9 {
                     let mut scene = anim::evaluate(&st.scene, frame);
                     crate::perbaikan3::apply_material_anim(
@@ -853,7 +923,31 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                     if scene.lights.is_empty() {
                         scene.lights.push(Light::sun([-0.45, 0.35, -1.0]));
                     }
-                    let img = render::render_raster(&scene, &settings);
+                    // Cache: scene terevaluasi tidak berubah dari
+                    // frame sebelumnya -> pakai ulang hasil render
+                    // (bloom/subtitle tetap diterapkan per frame).
+                    let sig = crate::karakter2d::scene_signature(
+                        &scene);
+                    let base_img = if cache
+                        && prev_sig == Some(sig)
+                        && prev_img.is_some() {
+                        reused += 1;
+                        prev_img.clone().unwrap()
+                    } else {
+                        let img = render::render_raster(
+                            &scene, &settings);
+                        prev_sig = Some(sig);
+                        prev_img = Some(img.clone());
+                        img
+                    };
+                    let mut img = if bloom {
+                        stage6::apply_glare(&base_img,
+                            bloom_threshold, bloom_strength,
+                            bloom_radius)
+                    } else { base_img };
+                    // Subtitle berwaktu: waktu = frame / fps.
+                    crate::karakter2d::draw_subtitle(
+                        &mut img, &st.scene, frame / fps);
                     let path = format!("{}-{:04}.png", prefix,
                                        frame.round() as i64);
                     img.save_png(&path, settings.exposure)
@@ -863,9 +957,11 @@ pub fn run_script(src: &str) -> Result<RunResult, String> {
                     frame += step;
                 }
                 st.log.push(format!(
-                    "renderanim {} frame ({}..{} step {}) {}x{} raster -> {}-NNNN.png",
+                    "renderanim {} frame ({}..{} step {}) {}x{} raster -> {}-NNNN.png (cache dipakai ulang {} frame, bloom={}, {:.2} detik)",
                     count, f0, f1, step,
-                    settings.width, settings.height, prefix));
+                    settings.width, settings.height, prefix,
+                    reused, bloom,
+                    t_start.elapsed().as_secs_f64()));
                 let ada_gif = gif_path.is_some();
                 if let Some(gp) = gif_path {
                     if let Some(parent) =
@@ -1041,6 +1137,32 @@ fn frames_arg(st: &State, tok: &[&str], line: usize)
             }
             Ok((f0, (f1 - f0) as usize + 1))
         }
+    }
+}
+
+/// Muat file tekstur gambar: PNG ber-alpha menjadi
+/// `Texture::ImageAlpha` (karakter 2D transparan), PNG pekat
+/// dan PPM menjadi `Texture::Image`.
+fn load_texture_file(path: &str, line: usize)
+    -> Result<Texture, String> {
+    if path.to_lowercase().ends_with(".png") {
+        let data = std::fs::read(path).map_err(|e| format!(
+            "baris {}: gagal baca {}: {}", line, path, e))?;
+        let (w, h, pixels) =
+            crate::perbaikan2_media::decode_png(&data)
+                .map_err(|e| format!("baris {}: {}", line, e))?;
+        if pixels.iter().any(|p| p[3] < 0.999) {
+            Ok(Texture::ImageAlpha { width: w, height: h, pixels,
+                                     scale: 1.0 })
+        } else {
+            Ok(Texture::Image { width: w, height: h,
+                pixels: pixels.iter()
+                    .map(|p| [p[0], p[1], p[2]]).collect(),
+                scale: 1.0 })
+        }
+    } else {
+        render::load_ppm(path)
+            .map_err(|e| format!("baris {}: {}", line, e))
     }
 }
 
@@ -1617,16 +1739,43 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                         st.scene.camera.fov_deg = fov;
                         i += 2;
                     }
+                    "focus" => {
+                        // Jarak fokus DOF; 0 = otomatis ke target.
+                        st.scene.camera.focus_distance = nonnegatif(
+                            num(tok, i + 1, line)?, line,
+                            "focus kamera")?;
+                        i += 2;
+                    }
+                    "aperture" => {
+                        // Radius bukaan lensa DOF; 0 = pinhole.
+                        st.scene.camera.aperture = nonnegatif(
+                            num(tok, i + 1, line)?, line,
+                            "aperture kamera")?;
+                        i += 2;
+                    }
+                    "fstop" => {
+                        let f = num(tok, i + 1, line)?;
+                        if !(f > 0.0) {
+                            return Err(format!(
+                                "baris {}: fstop harus > 0 (dapat {})",
+                                line, f));
+                        }
+                        st.scene.camera.aperture =
+                            crate::mesh::Camera::aperture_from_fstop(f);
+                        i += 2;
+                    }
                     other => return Err(format!(
-                        "baris {}: opsi camera '{}' tidak dikenal (look|fov)",
+                        "baris {}: opsi camera '{}' tidak dikenal (look|fov|focus|aperture|fstop)",
                         line, other)),
                 }
             }
             st.log.push(format!(
-                "camera pos=[{:.2},{:.2},{:.2}] look=[{:.2},{:.2},{:.2}] fov={:.0}",
+                "camera pos=[{:.2},{:.2},{:.2}] look=[{:.2},{:.2},{:.2}] fov={:.0} focus={:.2} aperture={:.3}",
                 pos[0], pos[1], pos[2],
                 st.scene.camera.target[0], st.scene.camera.target[1],
-                st.scene.camera.target[2], st.scene.camera.fov_deg));
+                st.scene.camera.target[2], st.scene.camera.fov_deg,
+                st.scene.camera.focus_distance_eff(),
+                st.scene.camera.aperture));
             Ok(())
         }
         "light" => {
@@ -1716,15 +1865,57 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                             num(tok, i + 2, line)?, num(tok, i + 3, line)?];
                         i += 4;
                     }
+                    "sss" => {
+                        // Kekuatan subsurface scattering 0..1.
+                        o.sss_strength = num(tok, i + 1, line)?
+                            .clamp(0.0, 1.0);
+                        i += 2;
+                    }
+                    "ssscolor" => {
+                        o.sss_color = [num(tok, i + 1, line)?,
+                            num(tok, i + 2, line)?, num(tok, i + 3, line)?];
+                        i += 4;
+                    }
+                    "sssradius" => {
+                        o.sss_radius = [
+                            nonnegatif(num(tok, i + 1, line)?, line,
+                                       "sssradius")?,
+                            nonnegatif(num(tok, i + 2, line)?, line,
+                                       "sssradius")?,
+                            nonnegatif(num(tok, i + 3, line)?, line,
+                                       "sssradius")?];
+                        i += 4;
+                    }
+                    "sssscale" => {
+                        o.sss_scale = nonnegatif(
+                            num(tok, i + 1, line)?, line, "sssscale")?;
+                        i += 2;
+                    }
+                    "unlit" => {
+                        o.unlit = tok.get(i + 1)
+                            .map(|v| *v != "off").unwrap_or(true);
+                        i += 2;
+                    }
+                    "billboard" => {
+                        o.billboard = tok.get(i + 1)
+                            .map(|v| *v != "off").unwrap_or(true);
+                        i += 2;
+                    }
+                    "alphacutoff" => {
+                        o.alpha_cutoff = num(tok, i + 1, line)?
+                            .clamp(0.0, 1.0);
+                        i += 2;
+                    }
                     other => return Err(format!(
-                        "baris {}: opsi material '{}' tidak dikenal (roughness|metallic|emission|color)",
+                        "baris {}: opsi material '{}' tidak dikenal (roughness|metallic|emission|color|sss|ssscolor|sssradius|sssscale|unlit|billboard|alphacutoff)",
                         line, other)),
                 }
             }
             st.log.push(format!(
-                "material {} roughness={:.2} metallic={:.2} emission=[{:.2},{:.2},{:.2}]",
+                "material {} roughness={:.2} metallic={:.2} emission=[{:.2},{:.2},{:.2}] sss={:.2}",
                 name, o.roughness, o.metallic,
-                o.emission[0], o.emission[1], o.emission[2]));
+                o.emission[0], o.emission[1], o.emission[2],
+                o.sss_strength));
             Ok(())
         }
         "texture" => {
@@ -1734,20 +1925,13 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     "baris {}: texture image butuh path .ppm", line))?;
                 let scale_tex = tok.get(4)
                     .map(|_| num(tok, 4, line)).transpose()?.unwrap_or(1.0);
-                let mut tex = if path.to_lowercase().ends_with(".png") {
-                    let data = std::fs::read(path).map_err(|e| format!(
-                        "baris {}: gagal baca {}: {}", line, path, e))?;
-                    let (w, h, pixels) =
-                        crate::perbaikan2_media::decode_png_rgb(&data)
-                            .map_err(|e| format!("baris {}: {}", line, e))?;
-                    Texture::Image { width: w, height: h, pixels,
-                                     scale: 1.0 }
-                } else {
-                    render::load_ppm(path)
-                        .map_err(|e| format!("baris {}: {}", line, e))?
-                };
-                if let Texture::Image { scale, .. } = &mut tex {
-                    *scale = scale_tex;
+                let mut tex = load_texture_file(path, line)?;
+                match &mut tex {
+                    Texture::Image { scale, .. }
+                    | Texture::ImageAlpha { scale, .. } => {
+                        *scale = scale_tex;
+                    }
+                    _ => {}
                 }
                 let o = st.scene.get_mut(name).ok_or_else(|| format!(
                     "baris {}: objek '{}' tidak ada", line, name))?;
@@ -1838,6 +2022,181 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                 .map_err(|e| format!("baris {}: {}", line, e))?;
             st.log.push(format!("paintbrush {} uv=({:.2},{:.2}) r={}: {} vertex",
                                 name, uv[0], uv[1], radius, count));
+            Ok(())
+        }
+        "sprite" => {
+            // sprite <nama> <path.png> [lebar tinggi] [at x y z]
+            //        [unlit] [billboard]
+            // Bidang tegak XZ menghadap -Y, alas di z=0 (sebelum
+            // at), UV 0..1, tekstur alpha PNG = karakter 2D.
+            let path = tok.get(2).copied().ok_or_else(|| format!(
+                "baris {}: sprite butuh path gambar", line))?;
+            let tex = load_texture_file(path, line)?;
+            let (iw, ih) = match &tex {
+                Texture::Image { width, height, .. }
+                | Texture::ImageAlpha { width, height, .. } =>
+                    (*width as f64, *height as f64),
+                _ => (1.0, 1.0),
+            };
+            let mut i = 3;
+            let (mut w, mut h) = (1.0, ih / iw.max(1.0));
+            if tok.get(i).and_then(|t| t.parse::<f64>().ok())
+                .is_some() {
+                w = dimensi(num(tok, i, line)? * unit, line,
+                            "lebar sprite")?;
+                h = dimensi(num(tok, i + 1, line)? * unit, line,
+                            "tinggi sprite")?;
+                i += 2;
+            }
+            if st.scene.get(name).is_some() {
+                return Err(format!(
+                    "baris {}: nama '{}' sudah dipakai", line, name));
+            }
+            let mut mesh = Mesh::new(name);
+            for p in [[-w / 2.0, 0.0, 0.0], [w / 2.0, 0.0, 0.0],
+                      [w / 2.0, 0.0, h], [-w / 2.0, 0.0, h]] {
+                mesh.push_vert(p);
+            }
+            mesh.push_quad(0, 1, 2, 3, 0);
+            mesh.uvs = vec![[0.0, 0.0], [1.0, 0.0],
+                            [1.0, 1.0], [0.0, 1.0]];
+            if let Some(off) = at_offset(tok, line)? {
+                mesh.translate(st.snap_vec(off));
+            }
+            let mut obj = Object::new(name, mesh);
+            obj.texture = tex;
+            obj.unlit = tok[i..].contains(&"unlit");
+            obj.billboard = tok[i..].contains(&"billboard");
+            st.log.push(format!(
+                "sprite {} {} {:.2}x{:.2} unlit={} billboard={}",
+                name, path, w, h, obj.unlit, obj.billboard));
+            st.scene.objects.push(obj);
+            Ok(())
+        }
+        "unlit" | "billboard" => {
+            let on = tok.get(2).map(|v| *v != "off").unwrap_or(true);
+            let o = st.scene.get_mut(name).ok_or_else(|| format!(
+                "baris {}: objek '{}' tidak ada", line, name))?;
+            if cmd == "unlit" { o.unlit = on; }
+            else { o.billboard = on; }
+            st.log.push(format!("{} {} {}", cmd, name,
+                                if on { "on" } else { "off" }));
+            Ok(())
+        }
+        "fog" => {
+            // fog <r> <g> <b> [start v] [end v] | fog off
+            if name == "off" {
+                st.scene.fog_end = 0.0;
+                st.log.push("fog mati".into());
+                return Ok(());
+            }
+            st.scene.fog_color = [num(tok, 1, line)?,
+                num(tok, 2, line)?, num(tok, 3, line)?];
+            let mut i = 4;
+            while i < tok.len() {
+                match tok[i] {
+                    "start" => {
+                        st.scene.fog_start = nonnegatif(
+                            num(tok, i + 1, line)?, line,
+                            "fog start")?;
+                        i += 2;
+                    }
+                    "end" => {
+                        st.scene.fog_end = positif(
+                            num(tok, i + 1, line)?, line, "fog end")?;
+                        i += 2;
+                    }
+                    other => return Err(format!(
+                        "baris {}: opsi fog '{}' tidak dikenal \
+                         (start|end)", line, other)),
+                }
+            }
+            if st.scene.fog_end <= 0.0 {
+                st.scene.fog_end = st.scene.fog_start + 10.0;
+            }
+            if st.scene.fog_end <= st.scene.fog_start {
+                return Err(format!(
+                    "baris {}: fog end ({}) harus > start ({})",
+                    line, st.scene.fog_end, st.scene.fog_start));
+            }
+            st.log.push(format!(
+                "fog warna={:?} start={} end={}",
+                st.scene.fog_color, st.scene.fog_start,
+                st.scene.fog_end));
+            Ok(())
+        }
+        "subtitle" => {
+            // subtitle <path.srt> [font <path.ttf>] [size px]
+            let path = name;
+            let src = std::fs::read_to_string(path).map_err(|e|
+                format!("baris {}: gagal baca srt {}: {}",
+                        line, path, e))?;
+            let subs = crate::karakter2d::parse_srt(&src)
+                .map_err(|e| format!("baris {}: {}", line, e))?;
+            let mut font_path: Option<String> = None;
+            let mut i = 2;
+            while i < tok.len() {
+                match tok[i] {
+                    "font" => {
+                        font_path = tok.get(i + 1)
+                            .map(|s| s.to_string());
+                        i += 2;
+                    }
+                    "size" => {
+                        st.scene.subtitle_size = positif(
+                            num(tok, i + 1, line)?, line,
+                            "subtitle size")?;
+                        i += 2;
+                    }
+                    other => return Err(format!(
+                        "baris {}: opsi subtitle '{}' tidak dikenal \
+                         (font|size)", line, other)),
+                }
+            }
+            let candidates: Vec<String> = match font_path {
+                Some(p) => vec![p],
+                None => [
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                ].iter().map(|s| s.to_string()).collect(),
+            };
+            let mut font_bytes = None;
+            for c in &candidates {
+                if let Ok(b) = std::fs::read(c) {
+                    // Validasi font bisa dirasterisasi.
+                    crate::perbaikan2_media::rasterize_text_ttf(
+                        &b, "Ag", 16.0).map_err(|e| format!(
+                        "baris {}: font {}: {}", line, c, e))?;
+                    font_bytes = Some(b);
+                    break;
+                }
+            }
+            let font_bytes = font_bytes.ok_or_else(|| format!(
+                "baris {}: font TTF subtitle tidak ditemukan; \
+                 beri opsi font <path.ttf>", line))?;
+            st.scene.subtitles = subs;
+            st.scene.subtitle_font = Some(font_bytes);
+            st.log.push(format!(
+                "subtitle {} ({} entri) font ok size={}",
+                path, st.scene.subtitles.len(),
+                st.scene.subtitle_size));
+            Ok(())
+        }
+        "texturekey" => {
+            // texturekey <objek> <frame> <path gambar>
+            if st.scene.get(name).is_none() {
+                return Err(format!(
+                    "baris {}: objek '{}' tidak ada", line, name));
+            }
+            let frame = num(tok, 2, line)?;
+            let path = tok.get(3).copied().ok_or_else(|| format!(
+                "baris {}: texturekey butuh path gambar", line))?;
+            let tex = load_texture_file(path, line)?;
+            st.scene.anim.set_texture_key(name, frame, tex);
+            st.log.push(format!(
+                "texturekey {} frame {} {}", name, frame, path));
             Ok(())
         }
         "volume" => {
@@ -2014,9 +2373,19 @@ fn exec_mutating(st: &mut State, cmd: &str, name: &str, tok: &[&str],
                     set.push(key.to_string());
                 }
             }
+            // Keyframe ganti tekstur (ekspresi karakter 2D):
+            // keyframe <obj> <frame> texture <path gambar>
+            if let Some(p) = tok.iter().position(|t| *t == "texture") {
+                let path = tok.get(p + 1).copied().ok_or_else(||
+                    format!("baris {}: keyframe texture butuh path",
+                            line))?;
+                let tex = load_texture_file(path, line)?;
+                st.scene.anim.set_texture_key(name, frame, tex);
+                set.push("texture".to_string());
+            }
             if set.is_empty() {
                 return Err(format!(
-                    "baris {}: keyframe butuh loc|rot|scale|shapekey|color|emission|roughness|metallic", line));
+                    "baris {}: keyframe butuh loc|rot|scale|shapekey|color|emission|roughness|metallic|texture", line));
             }
             st.log.push(format!(
                 "keyframe {} frame {} [{}] ease={}",

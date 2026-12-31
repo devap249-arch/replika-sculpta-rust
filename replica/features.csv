@@ -61,6 +61,17 @@ Parenting hierarki objek,scene,should,yes,yes,"tahap 4; transform+animasi induk 
 Tekstur gambar PPM,material,should,yes,yes,"texture image PPM P6/P3 + PNG decoder sendiri (inflate dynamic/fixed/stored, unfilter, Adam7, palet/tRNS, 16-bit)"
 Env map prosedural logam (raster),render,should,yes,yes,"gradien langit/horizon/tanah + cakram matahari dari sun, dibaurkan roughness"
 Animasi GLB lengkap,io,should,yes,yes,"parenting/kamera/morph POSITION+NORMAL+TANGENT/weights/skinning multi-objek ber-skin + parenting (skin per objek, joint disjoint) + fov KHR_animation_pointer"
+Blur kedalaman depth of field,render,should,yes,partial,"kamera focus/aperture/fstop; path tracer thin-lens sampling cakram bukaan (bokeh alami), raster DOF pasca-proses depth pass circle-of-confusion maks 18 piksel; tanpa bentuk bilah aperture/anisotropik"
+Subsurface scattering SSS,material,should,yes,partial,"material sss/ssscolor/sssradius/sssscale; path tracer random walk mean-free-path per kanal + translucency ketebalan NEE, raster translucency+wrap terminator; bukan BSSRDF/dipole penuh, SSS area-light NEE dan shader graph belum"
+Tekstur transparan PNG alpha,material,should,yes,partial,"sprite/texture image PNG alpha cutout alphacutoff; tembus raster+path tracer, bayangan alpha shadow map+shadow ray; bukan blend semi-transparan"
+Material unlit,material,should,yes,yes,"unlit on: warna render persis warna gambar asli (inverse tonemap), tidak terpengaruh lampu; GUI checkbox"
+Keyframe ganti tekstur,animasi,should,yes,yes,"keyframe obj frame texture png / texturekey; semantik step untuk ekspresi/kedip/mulut"
+Billboard menghadap kamera,render,should,yes,partial,"billboard on: rotasi silindris sumbu Z ke kamera incl bayangan; bukan spherical penuh; GUI checkbox"
+Subtitle berwaktu SRT,video,should,yes,partial,"subtitle file.srt font TTF size; outline hitam+putih di frame renderanim waktu frame/fps; satu baris, tanpa styling SRT"
+Cache frame renderanim,render,should,yes,partial,"cache on default: signature hash scene, frame tak berubah dipakai ulang; terukur 94,05->22,17 dtk 48 frame; bukan region/GPU"
+Bloom render animasi,render,should,yes,yes,"renderanim/render bloom on threshold/strength/radius memakai glare compositor per frame otomatis"
+Kabut jarak fog,render,should,yes,yes,"fog r g b start end / fog off; raster depth + path tracer jarak hit pertama, smoothstep"
+Variabel dan loop .sculpt,scripting,should,yes,yes,"let/for..endfor/repeat..endrepeat bersarang, $nama dan ${ekspresi aritmetika}, batas ekspansi anti-runaway"
 Kode/aset/logo asli Sculpta-Blender,skip,skip,yes,skip,clean-room; tidak disalin
 Kompatibilitas .blend byte-identik,skip,skip,yes,skip,interoperabilitas via GLB/OBJ/USD
 Add-on pihak ketiga Blender,skip,skip,yes,skip,bukan bagian inti

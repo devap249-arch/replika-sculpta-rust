@@ -632,6 +632,12 @@ pub enum Texture {
     Noise { scale: f64, color2: [f64; 3] },
     Image { width: usize, height: usize,
             pixels: Vec<[f64; 3]>, scale: f64 },
+    /// Tekstur gambar ber-alpha (PNG transparan, karakter 2D):
+    /// piksel RGBA 0..1 baris dari atas. Alpha di bawah
+    /// `Object::alpha_cutoff` = tembus (cutout) di raster,
+    /// path tracer, dan shadow map (bayangan mengikuti bentuk).
+    ImageAlpha { width: usize, height: usize,
+                 pixels: Vec<[f64; 4]>, scale: f64 },
 }
 
 impl Default for Texture {
@@ -659,6 +665,31 @@ pub struct Object {
     pub visible: bool,
     /// Shader node graph tahap 6 (None = material PBR biasa).
     pub shader: Option<crate::stage6::ShaderGraph>,
+    /// Kekuatan subsurface scattering (SSS) 0..1: 0 = mati
+    /// (perilaku lama), 1 = diffuse diganti hamburan bawah
+    /// permukaan penuh. Dipakai path tracer (random walk +
+    /// translucency ketebalan) dan raster (translucency).
+    pub sss_strength: f64,
+    /// Warna hamburan SSS RGB (mis. kulit kemerahan, lilin oranye).
+    pub sss_color: [f64; 3],
+    /// Radius hamburan per kanal RGB: jarak bebas rata-rata
+    /// relatif cahaya di dalam material sebelum terserap,
+    /// dikali `sss_scale`. Kanal lebih besar = menembus lebih jauh.
+    pub sss_radius: [f64; 3],
+    /// Skala SSS dalam satuan dunia: mean free path kanal k =
+    /// `sss_radius[k] * sss_scale`.
+    pub sss_scale: f64,
+    /// Material unlit: warna dasar/tekstur tampil rata apa adanya
+    /// (diinterpretasikan sRGB, tidak dipengaruhi lampu/bayangan)
+    /// — karakter kartun 2D. Alpha cutout tetap berlaku.
+    pub unlit: bool,
+    /// Billboard silindris: objek diputar mengelilingi sumbu Z
+    /// di centroid-nya supaya selalu menghadap kamera (karakter
+    /// 2D tidak terlihat gepeng saat kamera bergerak). Asumsi
+    /// arah hadap awal = -Y (seperti perintah `sprite`).
+    pub billboard: bool,
+    /// Ambang alpha cutout tekstur transparan (0..1).
+    pub alpha_cutoff: f64,
 }
 
 impl Object {
@@ -667,7 +698,10 @@ impl Object {
                  roughness: 0.6, metallic: 0.0, emission: [0.0; 3],
                  texture: Texture::None,
                  collection: "Scene".to_string(), visible: true,
-                 shader: None }
+                 shader: None, sss_strength: 0.0,
+                 sss_color: [1.0, 0.55, 0.4],
+                 sss_radius: [1.0, 0.6, 0.4], sss_scale: 0.25,
+                 unlit: false, billboard: false, alpha_cutoff: 0.5 }
     }
 }
 
@@ -679,12 +713,38 @@ pub struct Camera {
     pub up: V3,
     /// Field of view vertikal, derajat.
     pub fov_deg: f64,
+    /// Jarak fokus depth of field (blur kedalaman) dalam satuan
+    /// dunia dari posisi kamera. 0 = otomatis: jarak ke `target`.
+    pub focus_distance: f64,
+    /// Radius bukaan lensa (aperture) dalam satuan dunia untuk
+    /// depth of field. 0 = pinhole, semua tajam (perilaku lama).
+    /// Makin besar makin kuat blur di luar fokus. DSL `fstop N`
+    /// memetakannya ke `0.5 / N` (f/1.4 ~ 0.36, f/8 ~ 0.06).
+    pub aperture: f64,
+}
+
+impl Camera {
+    /// Jarak fokus efektif: `focus_distance` bila > 0, selain itu
+    /// jarak kamera ke target.
+    pub fn focus_distance_eff(&self) -> f64 {
+        if self.focus_distance > 0.0 && self.focus_distance.is_finite() {
+            self.focus_distance
+        } else {
+            len(sub(self.target, self.position)).max(1e-6)
+        }
+    }
+    /// Radius bukaan dari f-stop ternormalisasi (fokal acuan 1
+    /// satuan dunia): aperture = 0.5 / fstop.
+    pub fn aperture_from_fstop(fstop: f64) -> f64 {
+        if fstop > 0.0 && fstop.is_finite() { 0.5 / fstop } else { 0.0 }
+    }
 }
 
 impl Default for Camera {
     fn default() -> Self {
         Camera { position: [7.0, -7.0, 5.0], target: [0.0, 0.0, 0.8],
-                 up: [0.0, 0.0, 1.0], fov_deg: 50.0 }
+                 up: [0.0, 0.0, 1.0], fov_deg: 50.0,
+                 focus_distance: 0.0, aperture: 0.0 }
     }
 }
 
@@ -738,6 +798,19 @@ pub struct Scene {
     pub volume_color: [f64; 3],
     pub volume_min: V3,
     pub volume_max: V3,
+    /// Kabut jarak (fog): warna dicampur berdasarkan jarak
+    /// kamera, mulai `fog_start` penuh di `fog_end` (satuan
+    /// dunia). `fog_end <= 0` = mati. Berlaku raster + path tracer.
+    pub fog_color: [f64; 3],
+    pub fog_start: f64,
+    pub fog_end: f64,
+    /// Subtitle berwaktu (detik mulai, detik selesai, teks)
+    /// untuk renderanim; waktu frame = frame / fps.
+    pub subtitles: Vec<(f64, f64, String)>,
+    /// Bytes font TTF subtitle (None = font piksel bawaan).
+    pub subtitle_font: Option<Vec<u8>>,
+    /// Ukuran font subtitle piksel (0 = otomatis tinggi/18).
+    pub subtitle_size: f64,
 }
 
 impl Default for Scene {
@@ -747,7 +820,10 @@ impl Default for Scene {
                 anim: crate::anim::Animation::default(),
                 volume_density: 0.0, volume_color: [0.8, 0.85, 0.9],
                 volume_min: [-3.0, -3.0, 0.0],
-                volume_max: [3.0, 3.0, 3.0] }
+                volume_max: [3.0, 3.0, 3.0],
+                fog_color: [0.75, 0.55, 0.4], fog_start: 8.0,
+                fog_end: 0.0, subtitles: Vec::new(),
+                subtitle_font: None, subtitle_size: 0.0 }
     }
 }
 

@@ -1,0 +1,25 @@
+# Demo blur kedalaman (depth of field) + SSS (subsurface scattering)
+# Kamera: focus = jarak fokus, aperture = radius bukaan lensa
+# (atau fstop N, aperture = 0.5/N). Bola merah di bidang fokus
+# tajam, bola hijau depan + biru belakang blur.
+plane lantai 30 30
+color lantai 0.75 0.75 0.75
+material lantai roughness 0.85
+texture lantai checker 2 0.15 0.15 0.15
+
+sphere fokus 0.7 48 24 at 0 0 0.7
+color fokus 0.9 0.25 0.2
+material fokus roughness 0.35
+sphere belakang 0.7 48 24 at -1.7 3.5 0.7
+color belakang 0.2 0.4 0.95
+material belakang roughness 0.35
+sphere depan 0.7 48 24 at 1.7 -3.0 0.7
+color depan 0.2 0.85 0.3
+material depan roughness 0.35
+
+camera 0 -7 1.6 look 0 0 0.7 fov 45 focus 7 aperture 0.35
+background 0.04 0.05 0.08
+light sun -0.4 0.3 -1 energy 3
+
+render out/demo-dof-raster.png raster 800 600 aa 2
+render out/demo-dof-pathtrace.png pathtrace 640 480 samples 64

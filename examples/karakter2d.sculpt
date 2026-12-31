@@ -1,0 +1,50 @@
+# Demo karakter 2D di adegan 3D senja:
+# PNG alpha + unlit + billboard + ganti ekspresi per frame +
+# subtitle .srt + bloom lampu + kabut jarak + DOF + loop.
+background 0.16 0.12 0.28
+plane tanah 40 40
+color tanah 0.24 0.20 0.18
+
+# Rumah-rumah berulang dengan variabel + loop.
+let jarak = 3.4
+for i in 0..5
+  box rumah_$i 2.2 1.8 1.7 at ${i * jarak - 6.8} 7 0.85
+  color rumah_$i 0.45 0.30 0.24
+  box atap_$i 2.5 2.0 0.7 at ${i * jarak - 6.8} 7 2.05
+  color atap_$i 0.30 0.16 0.14
+  box jendela_$i 0.55 0.1 0.65 at ${i * jarak - 6.8} 6.05 1.0
+  material jendela_$i emission 2.2 1.35 0.55
+endfor
+
+# Tiang dermaga berulang.
+repeat 7 as j
+  cylinder tiang_$j 0.09 1.15 12 at ${j * 1.15 - 3.45} 2.6 0.57
+  color tiang_$j 0.34 0.24 0.16
+endrepeat
+box papan 8.5 1.1 0.12 at 0 2.6 0.06
+color papan 0.42 0.30 0.20
+
+# Lampu minyak berpendar (bloom di renderanim).
+cylinder tianglampu 0.06 2.5 12 at 1.9 1.2 1.25
+color tianglampu 0.16 0.13 0.12
+sphere lampukaca 0.24 at 1.9 1.2 2.62
+material lampukaca emission 3.2 1.8 0.7
+light point 1.9 1.2 2.62 energy 14 color 1 0.72 0.42
+light sun -0.5 0.55 -0.45 energy 1.1 color 1 0.62 0.42
+
+# Karakter 2D: alpha tembus, unlit rata, billboard.
+sprite karakter examples/karakter-senyum.png 1.15 1.72 at 0 0 0 unlit billboard
+keyframe karakter 1 texture examples/karakter-senyum.png
+keyframe karakter 14 texture examples/karakter-kedip.png
+keyframe karakter 17 texture examples/karakter-senyum.png
+keyframe karakter 29 texture examples/karakter-mulut.png
+keyframe karakter 38 texture examples/karakter-senyum.png
+keyframe karakter 46 texture examples/karakter-kedip.png
+keyframe karakter 49 texture examples/karakter-mulut.png
+
+fog 0.14 0.08 0.16 start 9 end 24
+subtitle examples/subtitle-karakter.srt size 30
+camera -2.4 -6.2 1.7 look 0 0.6 1.0 fov 46 aperture 0.16
+keyframe camera 1 loc -2.4 -6.2 1.7 look 0 0.6 1.0
+keyframe camera 57 loc 2.4 -6.2 1.7 look 0 0.6 1.0
+renderanim out/karakter2d/frame 1 57 360 640 aa 2 fps 24 bloom on bloom-threshold 0.55 bloom-strength 0.9 bloom-radius 7 cache on mp4 out/karakter2d.mp4

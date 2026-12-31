@@ -402,8 +402,71 @@ pub fn base_color(obj: &Object, uv: Option<[f64; 2]>, world: V3,
                 c = s;
             }
         }
+        Texture::ImageAlpha { width, height, pixels, scale } => {
+            if let Some(s) = sample_image_alpha(
+                *width, *height, pixels, u * scale, v * scale) {
+                c = [s[0], s[1], s[2]];
+            }
+        }
     }
     c
+}
+
+/// Faktor kabut jarak: 0 di `fog_start`, 1 di `fog_end`
+/// (linear, smoothstep di antaranya). `fog_end <= 0` = mati.
+pub fn fog_factor(scene: &Scene, dist: f64) -> f64 {
+    if scene.fog_end <= 0.0 { return 0.0; }
+    let t = ((dist - scene.fog_start)
+        / (scene.fog_end - scene.fog_start).max(1e-6))
+        .clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Campur warna ke warna kabut menurut jarak.
+pub fn apply_fog(scene: &Scene, color: [f64; 3], dist: f64)
+    -> [f64; 3] {
+    let f = fog_factor(scene, dist);
+    if f <= 0.0 { return color; }
+    [0, 1, 2].map(|k| color[k] * (1.0 - f) + scene.fog_color[k] * f)
+}
+
+/// Alpha tekstur di titik permukaan (1 = pekat). Hanya
+/// `Texture::ImageAlpha` yang bisa < 1; tekstur lain selalu 1.
+pub fn texture_alpha(obj: &Object, uv: Option<[f64; 2]>,
+                     world: V3) -> f64 {
+    match &obj.texture {
+        Texture::ImageAlpha { width, height, pixels, scale } => {
+            let (u, v) = match uv {
+                Some(uv) => (uv[0], uv[1]),
+                None => (world[0], world[1]),
+            };
+            sample_image_alpha(*width, *height, pixels,
+                               u * scale, v * scale)
+                .map(|s| s[3]).unwrap_or(1.0)
+        }
+        _ => 1.0,
+    }
+}
+
+/// Warna unlit: nilai sRGB yang diinginkan di PNG hasil,
+/// dikonversi balik melewati tonemap ACES + gamma output
+/// (`Image::to_srgb_bytes`) supaya byte PNG = warna asli
+/// persis, tidak peduli lampu. Bisection monoton.
+pub fn unlit_linear(srgb: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| {
+        let target = srgb[k].clamp(0.0, 1.0);
+        if target <= 0.0 { return 0.0; }
+        let (mut lo, mut hi) = (0.0f64, 16.0f64);
+        for _ in 0..48 {
+            let mid = (lo + hi) / 2.0;
+            let t = (mid * (2.51 * mid + 0.03))
+                / (mid * (2.43 * mid + 0.59) + 0.14);
+            if t.clamp(0.0, 1.0).powf(1.0 / 2.2) < target {
+                lo = mid;
+            } else { hi = mid; }
+        }
+        (lo + hi) / 2.0
+    })
 }
 
 
@@ -435,6 +498,37 @@ pub fn surface_of(obj: &Object, uv: Option<[f64; 2]>, world: V3,
 /// `u`/`v` sudah termasuk scale; v=0 = tepi bawah gambar (baris
 /// terakhir `pixels`), v=1 = tepi atas (baris pertama). None bila
 /// gambar kosong/tidak konsisten (pemanggil memakai warna dasar).
+/// Sample tekstur RGBA bilinear, konvensi sama seperti
+/// [`sample_image_texture`].
+fn sample_image_alpha(width: usize, height: usize,
+                      pixels: &[[f64; 4]], u: f64, v: f64)
+                      -> Option<[f64; 4]> {
+    if width == 0 || height == 0
+        || pixels.len() < width.checked_mul(height)? {
+        return None;
+    }
+    if !u.is_finite() || !v.is_finite() { return None; }
+    let x = u.rem_euclid(1.0) * width as f64 - 0.5;
+    let y = v.rem_euclid(1.0) * height as f64 - 0.5;
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let texel = |i: i64, j: i64| -> [f64; 4] {
+        let ix = i.rem_euclid(width as i64) as usize;
+        let jy = j.rem_euclid(height as i64) as usize;
+        pixels[(height - 1 - jy) * width + ix]
+    };
+    let (i0, j0) = (x0 as i64, y0 as i64);
+    let mut out = [0.0; 4];
+    for (di, dj, w) in [(0, 0, (1.0 - fx) * (1.0 - fy)),
+                        (1, 0, fx * (1.0 - fy)),
+                        (0, 1, (1.0 - fx) * fy),
+                        (1, 1, fx * fy)] {
+        let t = texel(i0 + di, j0 + dj);
+        for k in 0..4 { out[k] += t[k] * w; }
+    }
+    Some(out)
+}
+
 fn sample_image_texture(width: usize, height: usize,
                         pixels: &[[f64; 3]], u: f64, v: f64)
                         -> Option<[f64; 3]> {
@@ -791,14 +885,38 @@ fn scene_triangles(scene: &Scene) -> Vec<Tri> {
             && !o.mesh.vertex_colors.is_empty();
         let has_fc = o.mesh.face_colors.len() == o.mesh.faces.len()
             && !o.mesh.face_colors.is_empty();
+        // Billboard silindris: putar vertex+normal mengelilingi
+        // sumbu Z di centroid supaya arah hadap awal (-Y) menunjuk
+        // kamera (proyeksi horizontal). Bayangan ikut bentuk
+        // menghadap kamera karena tris yang sama dipakai shadow.
+        let (bb_cos, bb_sin, bb_c) = if o.billboard {
+            let c = o.mesh.centroid();
+            let dx = scene.camera.position[0] - c[0];
+            let dy = scene.camera.position[1] - c[1];
+            let th = dx.atan2(-dy);
+            (th.cos(), th.sin(), c)
+        } else { (1.0, 0.0, [0.0; 3]) };
+        let bb = |p: V3| -> V3 {
+            if !o.billboard { return p; }
+            let (x, y) = (p[0] - bb_c[0], p[1] - bb_c[1]);
+            [bb_c[0] + x * bb_cos - y * bb_sin,
+             bb_c[1] + x * bb_sin + y * bb_cos, p[2]]
+        };
+        let bbn = |n: V3| -> V3 {
+            if !o.billboard { return n; }
+            [n[0] * bb_cos - n[1] * bb_sin,
+             n[0] * bb_sin + n[1] * bb_cos, n[2]]
+        };
         for (fi, f) in o.mesh.faces.iter().enumerate() {
             let idx = [f[0] as usize, f[1] as usize, f[2] as usize];
             tris.push(Tri {
-                v: [o.mesh.vertices[idx[0]], o.mesh.vertices[idx[1]],
-                    o.mesh.vertices[idx[2]]],
-                n: [corner_normal(fi, idx[0]), corner_normal(fi, idx[1]),
-                    corner_normal(fi, idx[2])],
-                face_n: o.mesh.face_normal(*f),
+                v: [bb(o.mesh.vertices[idx[0]]),
+                    bb(o.mesh.vertices[idx[1]]),
+                    bb(o.mesh.vertices[idx[2]])],
+                n: [bbn(corner_normal(fi, idx[0])),
+                    bbn(corner_normal(fi, idx[1])),
+                    bbn(corner_normal(fi, idx[2]))],
+                face_n: bbn(o.mesh.face_normal(*f)),
                 uv: if has_face_uv {
                     Some(o.mesh.face_uvs[fi])
                 } else if has_uv { Some([o.mesh.uvs[idx[0]],
@@ -940,6 +1058,7 @@ fn bvh_intersect(bvh: &Bvh, tris: &[Tri], o: V3, d: V3,
     best
 }
 
+#[allow(dead_code)]
 fn bvh_any_hit(bvh: &Bvh, tris: &[Tri], o: V3, d: V3, tmax: f64) -> bool {
     if bvh.nodes.is_empty() { return false; }
     let inv_d = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
@@ -959,6 +1078,50 @@ fn bvh_any_hit(bvh: &Bvh, tris: &[Tri], o: V3, d: V3, tmax: f64) -> bool {
         }
     }
     false
+}
+
+/// Alpha tekstur pada hit (1 bila bukan tekstur transparan).
+fn hit_alpha(scene: &Scene, tris: &[Tri], hit: &Hit) -> f64 {
+    let tri = &tris[hit.tri];
+    let obj = &scene.objects[tri.obj];
+    if !matches!(obj.texture, Texture::ImageAlpha { .. }) {
+        return 1.0;
+    }
+    let w0 = 1.0 - hit.u - hit.v;
+    let p = add(add(scale(tri.v[0], w0), scale(tri.v[1], hit.u)),
+                scale(tri.v[2], hit.v));
+    let uv = tri.uv.map(|u| [u[0][0] * w0 + u[1][0] * hit.u
+                              + u[2][0] * hit.v,
+                              u[0][1] * w0 + u[1][1] * hit.u
+                              + u[2][1] * hit.v]);
+    texture_alpha(obj, uv, p)
+}
+
+/// Intersect yang menembus bagian transparan tekstur alpha
+/// (alpha < cutoff objek): karakter 2D berlubang tembus pandang
+/// di path tracer. `t` hasil relatif origin asal.
+fn bvh_intersect_alpha(scene: &Scene, bvh: &Bvh, tris: &[Tri],
+                       o: V3, d: V3, tmax: f64) -> Option<Hit> {
+    let (mut origin, mut traveled) = (o, 0.0);
+    for _ in 0..32 {
+        let hit = bvh_intersect(bvh, tris, origin, d,
+                                tmax - traveled)?;
+        let obj = &scene.objects[tris[hit.tri].obj];
+        if hit_alpha(scene, tris, &hit) >= obj.alpha_cutoff {
+            return Some(Hit { t: hit.t + traveled, ..hit });
+        }
+        traveled += hit.t + 1e-4;
+        if traveled >= tmax { return None; }
+        origin = add(o, scale(d, traveled));
+    }
+    None
+}
+
+/// Shadow ray alpha-aware: bagian transparan tidak menghalangi
+/// cahaya, jadi bayangan mengikuti bentuk karakter.
+fn bvh_any_hit_alpha(scene: &Scene, bvh: &Bvh, tris: &[Tri],
+                     o: V3, d: V3, tmax: f64) -> bool {
+    bvh_intersect_alpha(scene, bvh, tris, o, d, tmax).is_some()
 }
 
 // ------------------------------------------------------------- kamera
@@ -1016,7 +1179,8 @@ impl OrbitCamera {
                       self.distance * sp];
         Camera { position: add(self.target, offset),
                  target: self.target, up: [0.0, 0.0, 1.0],
-                 fov_deg: self.fov_deg }
+                 fov_deg: self.fov_deg,
+                 focus_distance: 0.0, aperture: 0.0 }
     }
 }
 
@@ -1035,7 +1199,8 @@ struct ShadowMap {
 }
 
 impl ShadowMap {
-    fn build(tris: &[Tri], origin: V3, fwd: V3, ortho_half: Option<f64>,
+    fn build(scene: &Scene, tris: &[Tri], origin: V3, fwd: V3,
+             ortho_half: Option<f64>,
              fov_deg: f64, near: f64, far: f64, size: usize) -> ShadowMap {
         let up_hint = if fwd[2].abs() > 0.95 { [0.0, 1.0, 0.0] }
             else { [0.0, 0.0, 1.0] };
@@ -1059,7 +1224,14 @@ impl ShadowMap {
                 pts[i] = [sx, sy, z];
             }
             if !ok { continue; }
-            raster_depth(&mut depth, size, pts, ortho_half.is_none());
+            // Alpha cutout: bayangan mengikuti bentuk karakter.
+            let obj = &scene.objects[t.obj];
+            let alpha_tri = if matches!(obj.texture,
+                Texture::ImageAlpha { .. }) {
+                Some((obj, t))
+            } else { None };
+            raster_depth(&mut depth, size, pts,
+                         ortho_half.is_none(), alpha_tri);
         }
         ShadowMap { origin, basis, ortho_half, tan_half, near, far,
                     size, depth }
@@ -1105,7 +1277,8 @@ impl ShadowMap {
 }
 
 fn raster_depth(depth: &mut [f32], size: usize, pts: [[f64; 3]; 3],
-                perspective: bool) {
+                perspective: bool,
+                alpha_tri: Option<(&Object, &Tri)>) {
     let minx = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min)
         .floor().max(0.0) as i64;
     let maxx = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max)
@@ -1124,6 +1297,21 @@ fn raster_depth(depth: &mut [f32], size: usize, pts: [[f64; 3]; 3],
             let w1 = edge(pts[2], pts[0], p) / area;
             let w2 = 1.0 - w0 - w1;
             if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 { continue; }
+            if let Some((obj, tri)) = alpha_tri {
+                let uv = tri.uv.map(|u| [
+                    u[0][0] * w0 + u[1][0] * w1 + u[2][0] * w2,
+                    u[0][1] * w0 + u[1][1] * w1 + u[2][1] * w2]);
+                let world = [
+                    tri.v[0][0] * w0 + tri.v[1][0] * w1
+                        + tri.v[2][0] * w2,
+                    tri.v[0][1] * w0 + tri.v[1][1] * w1
+                        + tri.v[2][1] * w2,
+                    tri.v[0][2] * w0 + tri.v[1][2] * w1
+                        + tri.v[2][2] * w2];
+                if texture_alpha(obj, uv, world) < obj.alpha_cutoff {
+                    continue;
+                }
+            }
             // Perspektif: interpolasi 1/z. Ortografik: z linear di
             // ruang layar lampu (1/z di sini = sumber shadow acne).
             let z = if perspective {
@@ -1173,13 +1361,13 @@ fn build_shadows(scene: &Scene, tris: &[Tri],
             LightKind::Sun => {
                 let dir = norm(light.direction);
                 let origin = sub(center, scale(dir, radius + 2.0));
-                LightShadow::Single(ShadowMap::build(tris, origin, dir,
+                LightShadow::Single(ShadowMap::build(scene, tris, origin, dir,
                     Some(radius * 1.05), 90.0, 0.1,
                     2.0 * radius + 4.0, size))
             }
             LightKind::Spot => {
                 let far = len(sub(center, light.position)) + radius + 1.0;
-                LightShadow::Single(ShadowMap::build(tris, light.position,
+                LightShadow::Single(ShadowMap::build(scene, tris, light.position,
                     light.direction, None, light.angle_deg * 2.0,
                     0.05, far, size))
             }
@@ -1188,7 +1376,7 @@ fn build_shadows(scene: &Scene, tris: &[Tri],
                 let dirs = [[1.0,0.0,0.0],[-1.0,0.0,0.0],[0.0,1.0,0.0],
                             [0.0,-1.0,0.0],[0.0,0.0,1.0],[0.0,0.0,-1.0]];
                 let maps: Vec<ShadowMap> = dirs.iter().map(|d|
-                    ShadowMap::build(tris, light.position, *d, None,
+                    ShadowMap::build(scene, tris, light.position, *d, None,
                                      90.0, 0.05, far, size / 2)).collect();
                 let mut it = maps.into_iter();
                 LightShadow::Cube([it.next().unwrap(), it.next().unwrap(),
@@ -1231,9 +1419,33 @@ fn shade_point(scene: &Scene, shadows: &[LightShadow], obj: &Object,
                -> ([f64; 3], [f64; 3]) {
     let (base, roughness, metallic, emission, n) =
         surface_of(obj, uv, p, n, view_dir, vcol, fcol);
+    // Unlit: warna rata persis seperti gambar asli (sRGB),
+    // lampu/bayangan/ambient tidak berpengaruh.
+    if obj.unlit {
+        return (unlit_linear(base), [0.0; 3]);
+    }
     let mut direct = emission;
+    // SSS translucency: ketebalan diukur sinar masuk permukaan
+    // (-n) sampai keluar sisi lain objek yang sama. Hanya bila
+    // geometri BVH tersedia (bukan rekursi pantulan).
+    let sss_thickness = if obj.sss_strength > 0.0 {
+        refl_geo.and_then(|(tris, bvh)| {
+            let origin = add(p, scale(n, -1e-3));
+            bvh_intersect(bvh, tris, origin, scale(n, -1.0),
+                          f64::INFINITY)
+                .map(|hit| hit.t)
+        }).unwrap_or(f64::INFINITY)
+    } else { f64::INFINITY };
     for (li, light) in scene.lights.iter().enumerate() {
         if let Some((l, radiance, _)) = light_radiance(light, p) {
+            // Cahaya tembus SSS tidak memakai shadow map titik
+            // depan (lampu di belakang memang teroklusi di sana);
+            // atenuasinya dari ketebalan material sendiri.
+            if obj.sss_strength > 0.0 && metallic < 0.5 {
+                let sss = crate::dof_sss::sss_direct(
+                    obj, base, n, l, sss_thickness);
+                for k in 0..3 { direct[k] += sss[k] * radiance[k]; }
+            }
             let ndl = dot(n, l);
             if ndl <= 0.0 { continue; }
             let sf = shadows.get(li)
@@ -1513,6 +1725,11 @@ pub fn render_raster(scene: &Scene, settings: &RenderSettings) -> Image {
                     let vcol = if tri.vcol.is_some() {
                         Some(interp3(&|v| v.vcol))
                     } else { None };
+                    // Alpha cutout: bagian transparan tekstur
+                    // karakter 2D tembus (tidak menulis depth).
+                    if texture_alpha(obj, uv, world) < obj.alpha_cutoff {
+                        continue;
+                    }
                     let (direct, ambient) = shade_point(scene, &shadows,
                         obj, world, n, view_dir, uv, vcol, tri.fcol,
                         Some((&tris, &refl_bvh)));
@@ -1564,6 +1781,34 @@ pub fn render_raster(scene: &Scene, settings: &RenderSettings) -> Image {
     apply_volume_raster(scene, &mut img, &depth, w, h, ss, basis,
                         tan_h, tan_v, settings.volume_noise_scale,
                         settings.volume_noise_amp);
+    // Depth of field pasca-proses dari depth pass (bukaan > 0)
+    // dan/atau kabut jarak: kedalaman keluaran = rata-rata
+    // kedalaman finite blok supersample; latar murni tetap
+    // INFINITY (blur jauh / kabut penuh).
+    if cam.aperture > 0.0 || scene.fog_end > 0.0 {
+        let mut depth_out = vec![f64::INFINITY; ow * oh];
+        for y in 0..oh {
+            for x in 0..ow {
+                let (mut sum, mut cnt) = (0.0, 0.0);
+                for dy in 0..ss { for dx in 0..ss {
+                    let z = depth[(y * ss + dy) * w + (x * ss + dx)];
+                    if z.is_finite() { sum += z; cnt += 1.0; }
+                } }
+                if cnt > 0.0 { depth_out[y * ow + x] = sum / cnt; }
+            }
+        }
+        if scene.fog_end > 0.0 {
+            for i in 0..ow * oh {
+                img.pixels[i] = apply_fog(scene, img.pixels[i],
+                                          depth_out[i]);
+            }
+        }
+        if cam.aperture > 0.0 {
+            img = crate::dof_sss::apply_dof(
+                &img, &depth_out, cam.focus_distance_eff(),
+                cam.aperture, tan_v);
+        }
+    }
     img
 }
 
@@ -2048,25 +2293,87 @@ fn build_emissive_lights(scene: &Scene, tris: &[Tri])
     out
 }
 
+/// Random walk SSS: sinar masuk material di titik `p` (normal
+/// `n` menghadap sinar datang `d`), berjalan acak di dalam objek
+/// `obj_idx` dengan langkah eksponensial mean-free-path rata-rata
+/// kanal dan hamburan condong ke depan (g~0.3), sampai keluar
+/// permukaan objek yang sama. Mengembalikan (titik keluar,
+/// normal keluar, atenuasi per kanal Beer-Lambert sepanjang
+/// jarak tempuh total, dikali warna hamburan). None = terserap
+/// (terlalu tebal / menabrak objek lain / langkah habis) —
+/// perilaku fisik material tebal dengan mfp kecil.
+fn sss_random_walk(scene: &Scene, tris: &[Tri], bvh: &Bvh,
+                   obj_idx: usize, p: V3, n: V3, d: V3,
+                   rng: &mut Rng)
+    -> Option<(V3, V3, [f64; 3])> {
+    let obj = &scene.objects[obj_idx];
+    let mfp = crate::dof_sss::sss_mfp(obj);
+    let mfp_mean = (mfp[0] + mfp[1] + mfp[2]) / 3.0;
+    // Masuk: lanjutkan arah datang dibiaskan kasar ke dalam.
+    let mut dir = norm(add(scale(d, 0.7), scale(n, -0.3)));
+    if dot(dir, n) >= 0.0 { dir = scale(n, -1.0); }
+    let mut pos = add(p, scale(n, -1e-3));
+    let mut traveled = 0.0;
+    let max_dist = (mfp_mean * 24.0).max(0.5);
+    for _ in 0..64 {
+        let u = rng.f64().clamp(1e-9, 1.0 - 1e-9);
+        let step = -((1.0 - u).ln()) * mfp_mean;
+        match bvh_intersect(bvh, tris, pos, dir, f64::INFINITY) {
+            Some(hit) if hit.t <= step => {
+                let tri = &tris[hit.tri];
+                if tri.obj != obj_idx { return None; }
+                traveled += hit.t;
+                let w0 = 1.0 - hit.u - hit.v;
+                let exit = add(add(scale(tri.v[0], w0),
+                                   scale(tri.v[1], hit.u)),
+                               scale(tri.v[2], hit.v));
+                let mut en = norm(add(add(scale(tri.n[0], w0),
+                                          scale(tri.n[1], hit.u)),
+                                      scale(tri.n[2], hit.v)));
+                if dot(en, dir) < 0.0 { en = scale(en, -1.0); }
+                let att = [0, 1, 2].map(|k| {
+                    obj.sss_color[k] * (-traveled / mfp[k]).exp()
+                });
+                return Some((exit, en, att));
+            }
+            _ => {
+                pos = add(pos, scale(dir, step));
+                traveled += step;
+                if traveled > max_dist { return None; }
+                // Hamburan isotropik condong ke depan.
+                let z = rng.f64() * 2.0 - 1.0;
+                let phi = 2.0 * PI * rng.f64();
+                let r = (1.0 - z * z).max(0.0).sqrt();
+                let iso = [r * phi.cos(), r * phi.sin(), z];
+                dir = norm(add(scale(dir, 0.3), scale(iso, 0.7)));
+            }
+        }
+    }
+    None
+}
+
 fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
               dir: V3, bounces: usize, rng: &mut Rng,
               photons: &crate::perbaikan3::PhotonGrid,
               noise_scale: f64, noise_amp: f64,
               emissive: &[EmissiveTri], mis: bool)
-    -> ([f64; 3], f64, [f64; 3], V3) {
+    -> ([f64; 3], f64, [f64; 3], V3, f64) {
     let mut radiance = [0.0; 3];
     let mut throughput = [1.0; 3];
     let mut alpha: f64 = 0.0;
     // AOV hit pertama untuk denoise berbasis albedo+normal.
     let mut aov_albedo = background_color(scene, dir);
     let mut aov_normal = [0.0; 3];
+    // Jarak hit pertama untuk kabut jarak (INFINITY = latar).
+    let mut first_dist = f64::INFINITY;
     let (mut o, mut d) = (origin, dir);
     // MIS: pdf BRDF arah yang membawa sinar ke hit saat ini dan
     // vertex asalnya (None = sinar kamera, emisi berbobot 1).
     let mut prev_brdf_pdf: Option<f64> = None;
     let mut prev_point: Option<V3> = None;
     for bounce in 0..=bounces {
-        let hit_opt = bvh_intersect(bvh, tris, o, d, f64::INFINITY);
+        let hit_opt = bvh_intersect_alpha(scene, bvh, tris, o, d,
+                                          f64::INFINITY);
         // Volumetrik (heterogen bila noise_amp > 0): atenuasi +
         // inscatter sepanjang segmen di dalam kotak volume
         // sampai hit/keluar.
@@ -2093,7 +2400,7 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
                 break;
             }
         };
-        if bounce == 0 { alpha = 1.0; }
+        if bounce == 0 { alpha = 1.0; first_dist = hit.t; }
         let tri = &tris[hit.tri];
         let obj = &scene.objects[tri.obj];
         let w0 = 1.0 - hit.u - hit.v;
@@ -2119,6 +2426,12 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
         if bounce == 0 {
             aov_albedo = base;
             aov_normal = n;
+        }
+        // Unlit: warna rata persis gambar asli, sinar berhenti.
+        if obj.unlit {
+            let c = unlit_linear(base);
+            for k in 0..3 { radiance[k] += throughput[k] * c[k]; }
+            break;
         }
         // Emisi permukaan: bila arah ke sini disampling BRDF dan
         // segitiga ini juga disampling NEE, bobot MIS power
@@ -2157,13 +2470,30 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
         }
         if bounce == bounces { break; }
         let view_dir = scale(d, -1.0);
+        // Ketebalan SSS untuk translucency NEE (sekali per hit).
+        let sss_thickness = if obj.sss_strength > 0.0
+            && metallic < 0.5 {
+            bvh_intersect(bvh, tris, add(p, scale(n, -1e-3)),
+                          scale(n, -1.0), f64::INFINITY)
+                .map(|hit| hit.t).unwrap_or(f64::INFINITY)
+        } else { f64::INFINITY };
         // Next-event estimation: sambung langsung ke tiap lampu.
         for light in &scene.lights {
             if let Some((l, rad, dist)) = light_radiance(light, p) {
+                // Translucency SSS: cahaya belakang menembus
+                // material; tanpa shadow ray (ketebalan sendiri
+                // yang mengatenuasi, okluder lain diabaikan).
+                if obj.sss_strength > 0.0 && metallic < 0.5 {
+                    let sss = crate::dof_sss::sss_direct(
+                        obj, base, n, l, sss_thickness);
+                    for k in 0..3 {
+                        radiance[k] += throughput[k] * sss[k] * rad[k];
+                    }
+                }
                 let ndl = dot(n, l);
                 if ndl <= 0.0 { continue; }
                 let shadow_o = add(p, scale(n, 1e-4));
-                if bvh_any_hit(bvh, tris, shadow_o, l,
+                if bvh_any_hit_alpha(scene, bvh, tris, shadow_o, l,
                                if dist.is_finite() { dist - 1e-4 }
                                else { f64::INFINITY }) {
                     continue;
@@ -2219,7 +2549,7 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
                 // mengoklusi titik sampelnya sendiri.
                 let tmax = dist - 2.0e-4 / ndl.max(0.01);
                 if ndl > 0.0 && pdf_light > 0.0 && tmax > 0.0
-                    && !bvh_any_hit(bvh, tris,
+                    && !bvh_any_hit_alpha(scene, bvh, tris,
                                     add(p, scale(n, 1e-4)), l,
                                     tmax) {
                     let f = brdf(base, roughness, metallic, n, l,
@@ -2273,6 +2603,54 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
                       0.04 + (base[2] - 0.04) * metallic];
             let fres = fresnel_schlick(
                 dot(n, view_dir).clamp(0.0, 1.0), f0);
+            // SSS: sebagian lobus diffuse masuk material dan
+            // random-walk keluar di titik lain (cahaya berpindah
+            // tempat di dalam material). Di titik keluar, NEE
+            // lampu delta dievaluasi (di sanalah cahaya belakang
+            // masuk), lalu sinar lanjut diffuse dari titik keluar.
+            let p_sss = obj.sss_strength.clamp(0.0, 1.0)
+                * (1.0 - metallic);
+            if p_sss > 0.0 && rng.f64() < p_sss {
+                match sss_random_walk(scene, tris, bvh, tri.obj,
+                                      p, n, d, rng) {
+                    Some((exit, en, att)) => {
+                        // Bobot sebesar lobus diffuse (bukan
+                        // dibagi p_sss): ekspektasi campurannya
+                        // sebanding strength, tanpa firefly saat
+                        // strength kecil.
+                        for k in 0..3 {
+                            throughput[k] *= base[k] * att[k]
+                                * (1.0 - fres[k]) / (1.0 - p_spec);
+                        }
+                        for light in &scene.lights {
+                            if let Some((l, rad, dist)) =
+                                light_radiance(light, exit) {
+                                let ndl = dot(en, l);
+                                if ndl <= 0.0 { continue; }
+                                let so = add(exit, scale(en, 1e-4));
+                                if bvh_any_hit_alpha(scene, bvh, tris, so, l,
+                                    if dist.is_finite() {
+                                        dist - 1e-4
+                                    } else { f64::INFINITY }) {
+                                    continue;
+                                }
+                                for k in 0..3 {
+                                    radiance[k] += throughput[k]
+                                        * rad[k] * ndl / PI;
+                                }
+                            }
+                        }
+                        d = cosine_hemisphere(en, rng);
+                        prev_brdf_pdf = Some(brdf_pdf(
+                            roughness, metallic, en, d, view_dir));
+                        prev_point = Some(exit);
+                        o = add(exit, scale(en, 1e-4));
+                        continue;
+                    }
+                    // Terserap di dalam material.
+                    None => break,
+                }
+            }
             for k in 0..3 {
                 throughput[k] *= base[k] * (1.0 - metallic)
                     * (1.0 - fres[k]) / (1.0 - p_spec);
@@ -2283,7 +2661,7 @@ fn trace_path(scene: &Scene, tris: &[Tri], bvh: &Bvh, origin: V3,
         prev_point = Some(p);
         o = add(p, scale(n, 1e-4));
     }
-    (radiance, alpha, aov_albedo, aov_normal)
+    (radiance, alpha, aov_albedo, aov_normal, first_dist)
 }
 
 /// Path tracer Monte Carlo CPU (fondasi Cycles-like): BVH, NEE ke
@@ -2357,8 +2735,28 @@ pub fn render_pathtrace(scene: &Scene, settings: &RenderSettings) -> Image {
                         let dir = norm(add(add(basis.fwd,
                             scale(basis.right, ndc_x * tan_h)),
                             scale(basis.up, ndc_y * tan_v)));
-                        let (c, ca, alb, nor) = trace_path(
-                            scene, tris, bvh, cam.position, dir,
+                        // Depth of field thin-lens: titik lensa
+                        // disample di cakram bukaan, sinar diarahkan
+                        // ke titik bidang fokus yang sama — objek
+                        // di fokus tetap tajam, di luar fokus blur
+                        // alami (bokeh mengikuti bentuk cakram).
+                        let (origin, dir) = if cam.aperture > 0.0 {
+                            let focus = cam.focus_distance_eff();
+                            let r = cam.aperture * rng.f64().sqrt();
+                            let th = 2.0 * PI * rng.f64();
+                            let lens = add(cam.position, add(
+                                scale(basis.right, r * th.cos()),
+                                scale(basis.up, r * th.sin())));
+                            let t = focus / dot(dir, basis.fwd)
+                                .max(1e-6);
+                            let focal = add(cam.position,
+                                            scale(dir, t));
+                            (lens, norm(sub(focal, lens)))
+                        } else {
+                            (cam.position, dir)
+                        };
+                        let (c, ca, alb, nor, dist) = trace_path(
+                            scene, tris, bvh, origin, dir,
                             settings.bounces, &mut rng, photons,
                             settings.volume_noise_scale,
                             settings.volume_noise_amp,
@@ -2368,6 +2766,9 @@ pub fn render_pathtrace(scene: &Scene, settings: &RenderSettings) -> Image {
                             acc_alb[k] += alb[k];
                             acc_nor[k] += nor[k];
                         }
+                        // Kabut jarak per sampel dari jarak
+                        // hit pertama.
+                        let c = apply_fog(scene, c, dist);
                         // Clamp firefly: satu sampel ekstrem tidak
                         // boleh mendominasi piksel.
                         for k in 0..3 { acc[k] += c[k].clamp(0.0, 8.0); }

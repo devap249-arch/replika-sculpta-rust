@@ -309,6 +309,16 @@ impl SculptaApp {
                         let r = self.state.set_material(rough as f64, metal as f64);
                         self.act(r);
                     }
+                    let mut sss = o.sss_strength as f32;
+                    ui.horizontal(|ui| {
+                        ui.label("SSS");
+                        if ui.add(egui::Slider::new(&mut sss, 0.0..=1.0))
+                            .on_hover_text("Subsurface scattering: cahaya menembus material (kulit/lilin)")
+                            .changed() {
+                            let r = self.state.set_sss(sss as f64);
+                            self.act(r);
+                        }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         for (label, col, r_, m_) in [
                             ("Emas", [1.0, 0.71, 0.29], 0.18, 1.0),
@@ -321,6 +331,37 @@ impl SculptaApp {
                                 let r = self.state.set_material(r_, m_);
                                 self.act(r);
                             }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let mut unlit = o.unlit;
+                        if ui.checkbox(&mut unlit, "Unlit")
+                            .on_hover_text("Warna rata seperti kartun, tidak terpengaruh lampu")
+                            .changed() {
+                            let r = self.state.set_unlit(unlit);
+                            self.act(r);
+                        }
+                        let mut bb = o.billboard;
+                        if ui.checkbox(&mut bb, "Billboard")
+                            .on_hover_text("Selalu menghadap kamera (karakter 2D tidak gepeng)")
+                            .changed() {
+                            let r = self.state.set_billboard(bb);
+                            self.act(r);
+                        }
+                    });
+                    ui.separator();
+                    ui.label("Kamera — Blur Kedalaman");
+                    let mut aperture =
+                        self.state.scene().camera.aperture as f32;
+                    ui.horizontal(|ui| {
+                        ui.label("Bukaan");
+                        if ui.add(egui::Slider::new(
+                                &mut aperture, 0.0..=0.4))
+                            .on_hover_text("Depth of field: 0 = semua tajam, makin besar latar makin blur")
+                            .changed() {
+                            let r = self.state
+                                .set_aperture(aperture as f64);
+                            self.act(r);
                         }
                     });
                 }

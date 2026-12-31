@@ -5,7 +5,7 @@ Target akhir (keputusan Black: "clon semuanya"): semua fitur Sculpta
 100% Rust, clean-room (kode ditulis dari nol, tidak menyalin
 Sculpta/Blender).
 
-Status: **SEMUA 6 TAHAP + 4 PUTARAN PERBAIKAN + GUI SELESAI** (210 tes inti + 32 viewport + 18 GUI lulus, tanpa warning). Matriks fitur: 51 yes, 11 partial, 0 no, 3 skip dari 65 baris — detail `replica/features.csv`. Export FBX/GLB/OBJ/USDA terverifikasi terbaca Blender 4.5.17; render GPU headless terbukti. Target berikutnya: full-stack menyamai Blender (`replica/fullstack-roadmap.md`). Agent AI: baca `AGENTS.md` dulu. Perbaikan laporan uji eksternal 2026-12-31: GLB COLOR_0 import/export, batas anti-OOM (2 jt vertex/face per objek, 8 jt per scene), validasi angka (negatif/nan/inf/exposure/resolusi ditolak dengan nomor baris), noise shader 3D, bump & pantulan diperkuat, denoise default AOV.
+Status: **SEMUA 6 TAHAP + 4 PUTARAN PERBAIKAN + GUI SELESAI** (228 tes inti+CLI + 32 viewport + 18 GUI lulus, tanpa warning). Matriks fitur: 56 yes, 17 partial, 0 no, 3 skip dari 76 baris — detail `replica/features.csv`. Export FBX/GLB/OBJ/USDA terverifikasi terbaca Blender 4.5.17; render GPU headless terbukti. Target berikutnya: full-stack menyamai Blender (`replica/fullstack-roadmap.md`). Agent AI: baca `AGENTS.md` dulu. Perbaikan laporan uji eksternal 2026-12-31: GLB COLOR_0 import/export, batas anti-OOM (2 jt vertex/face per objek, 8 jt per scene), validasi angka (negatif/nan/inf/exposure/resolusi ditolak dengan nomor baris), noise shader 3D, bump & pantulan diperkuat, denoise default AOV.
 Roadmap lengkap di `replica/architecture.md`, matriks fitur di
 `replica/features.csv`, recon di `replica/recon.md`.
 
@@ -95,13 +95,20 @@ collection <objek> <koleksi>   hide|show <nama>   list
 Tahap 3 (material & render):
 ```
 camera <x> <y> <z> [look x y z] [fov derajat]
+       [focus jarak] [aperture radius|fstop N]   depth of field
 light point <x> <y> <z> [color r g b] [energy e]
 light sun <dx> <dy> <dz> [color r g b] [energy e]   arah cahaya berjalan
 light spot <x> <y> <z> [dir dx dy dz] [angle derajat] [color r g b] [energy e]
 light clear                 background <r> <g> <b>
 material <nama> [roughness v] [metallic v] [emission r g b] [color r g b]
+         [sss v] [ssscolor r g b] [sssradius r g b] [sssscale v]
+         [unlit on|off] [billboard on|off] [alphacutoff v]
 texture <nama> checker|noise|none [skala] [r g b]
-texture <nama> image <path.ppm> [skala]      tekstur gambar PPM
+texture <nama> image <path.ppm|png> [skala]  PNG ber-alpha = transparan
+sprite <nama> <path.png> [lebar tinggi] [at x y z] [unlit] [billboard]
+unlit <nama> on|off   billboard <nama> on|off
+fog <r> <g> <b> [start jarak] [end jarak]    kabut jarak; fog off
+subtitle <path.srt> [font <path.ttf>] [size px]
 paint <nama> face|vertex all|top|bottom|side <r> <g> <b>
 uvtransform <nama> [scale su sv] [offset ou ov] [rotate derajat]
 uvcheck <nama>
@@ -114,7 +121,47 @@ Render raster: z-buffer, shading PBR GGX per piksel, shadow map PCF
 sendiri (deflate fixed-Huffman). Path tracer: Monte Carlo BVH,
 next-event estimation ke lampu, pantulan diffuse+GGX, multi-thread,
 deterministik per seed. Tanpa lampu di script, render memakai satu
-sun bawaan.
+sun bawaan. **Blur kedalaman (DOF)**: `focus` = jarak fokus (0 =
+otomatis ke target), `aperture` = radius bukaan lensa satuan
+dunia (0 = pinhole semua tajam), `fstop N` = aperture 0.5/N.
+Path tracer menyample lensa tipis (thin-lens, bokeh alami);
+raster memakai DOF pasca-proses dari depth pass (radius
+circle-of-confusion, dibatasi 18 piksel). **SSS (subsurface
+scattering)**: `sss` kekuatan 0..1, `ssscolor` warna hamburan,
+`sssradius` radius per kanal RGB, `sssscale` skala satuan dunia
+(mean free path = radius x scale). Path tracer: random walk di
+dalam material + translucency ketebalan untuk cahaya belakang;
+raster: translucency ketebalan + wrap terminator. Bukan BSSRDF
+penuh — lihat keterbatasan di `crates/sculpta-core/src/dof_sss.rs`.
+Contoh: `examples/demo-dof.sculpt`, `examples/demo-sss.sculpt`
+(hasil `out/demo-dof-*.png`, `out/demo-sss-*.png`). GUI: slider
+SSS per objek + slider Bukaan kamera di panel properti.
+
+**Karakter 2D di adegan 3D** (`crates/sculpta-core/src/karakter2d.rs`,
+contoh `examples/karakter2d.sculpt` -> `out/karakter2d.mp4`):
+`sprite` = bidang tegak bertekstur PNG alpha (bagian transparan
+tembus di raster + path tracer, bayangan mengikuti bentuk alpha
+di shadow map dan shadow ray; cutout `alphacutoff`, bukan blend
+semi-transparan). `unlit` = warna hasil render persis warna
+gambar asli apa pun lampunya (inverse tonemap). `billboard` =
+selalu menghadap kamera secara silindris (sumbu Z tegak, tidak
+gepeng saat kamera bergerak menyamping). Ganti ekspresi:
+`keyframe <obj> <frame> texture <png>` (semantik step, berlaku
+dari frame itu sampai keyframe tekstur berikutnya). `subtitle`
+membaca .srt + font TTF (outline hitam + isi putih + kotak
+gelap) dan digambar di tiap frame `renderanim` pada waktu
+frame/fps. `fog` kabut jarak linear-smoothstep warna/start/end.
+`bloom` di `renderanim`/`render` memakai glare compositor yang
+sama tanpa olah manual per frame. `cache` (default on) memakai
+ulang hasil render frame sebelumnya bila scene terevaluasi tidak
+berubah (signature hash kamera/objek/tekstur/lampu/fog; subtitle
+dan bloom tetap per frame) — terukur demo 48 frame 360x640:
+94,05 dtk cache off -> 22,17 dtk cache on (42/48 frame dipakai
+ulang, hasil identik). **Variabel + loop** di .sculpt:
+`let jarak = 2.5`, `for i in 0..4` ... `endfor` (eksklusif,
+`0..=4` inklusif, `step s`), `repeat 3 as j` ... `endrepeat`,
+substitusi `$nama` dan `${i * jarak}` (aritmetika + - * / %);
+contoh `examples/demo-loop.sculpt` -> `out/demo-loop.png`.
 
 Tahap 4 (animasi + kamera bergerak):
 ```
@@ -135,8 +182,12 @@ bone <nama> hx hy hz tx ty tz [parent <tulang>]
 weight <objek> <tulang> all|top|bottom|left|right|front|back <bobot> [smooth lebar]
 shapekey <objek> <nama>    simpan bentuk saat ini; shapekeyvalue <objek> <nama> <v>
 evaluate <frame>           log kamera + centroid hasil animasi
+keyframe <objek> <frame> texture <path.png>  ganti gambar per frame
+texturekey <objek> <frame> <path.png>        bentuk singkatnya
 renderanim <prefix> <f0> <f1> [step n] [lebar tinggi] [aa n] [fps n]
-           [gif path.gif] [shadow on|off] [ao on|off]
+           [gif path.gif] [mp4 path.mp4] [shadow on|off] [ao on|off]
+           [bloom on|off] [bloom-threshold v] [bloom-strength v]
+           [bloom-radius n] [cache on|off]   cache default on
 ```
 Nilai keyframe objek adalah delta dari rest pose: `loc` geser,
 `rot` derajat mengelilingi centroid, `scale` faktor mengelilingi
@@ -414,7 +465,7 @@ Contoh: `examples/perbaikan3.sculpt`; hasil
 
 ## Perbaikan kekurangan 4
 
-Matriks kini **51 fitur yes, 11 partial, 0 no, 3 skip** (65
+Matriks kini **56 fitur yes, 17 partial, 0 no, 3 skip** (76
 baris). Tes inti **192 lulus** (33 baru: render 9, io 8, sim 6,
 misc 8, dsl 2) + viewport **32 lulus**, tanpa warning,
 `cargo doc` bersih. Contoh: `examples/perbaikan4.sculpt`,

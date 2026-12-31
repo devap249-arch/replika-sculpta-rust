@@ -30,9 +30,11 @@
 //! ```
 pub mod anim;
 pub mod csg;
+pub mod dof_sss;
 pub mod dsl;
 pub mod export;
 pub mod import;
+pub mod karakter2d;
 pub mod mesh;
 pub mod ops;
 pub mod perbaikan2;
@@ -40,6 +42,7 @@ pub mod perbaikan2_media;
 pub mod perbaikan3;
 pub mod prim;
 pub mod render;
+pub mod script_expand;
 pub mod sim;
 pub mod stage6;
 

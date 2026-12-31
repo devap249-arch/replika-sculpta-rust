@@ -488,6 +488,29 @@ pub struct CompGraph {
     pub output: Option<String>,
 }
 
+/// Bloom/glare compositor sebagai fungsi langsung (dipakai node
+/// comp glare dan opsi `bloom` renderanim): piksel di atas
+/// threshold di-blur dua kali lalu ditambahkan sebesar strength.
+pub fn apply_glare(img: &Image, threshold: f64, strength: f64,
+                   radius: usize) -> Image {
+    let mut bright = Image::new(img.width, img.height, [0.0; 3]);
+    for (i, p) in img.pixels.iter().enumerate() {
+        let l = (p[0] + p[1] + p[2]) / 3.0;
+        if l > threshold {
+            let s = (l - threshold) / l.max(1e-6);
+            bright.pixels[i] = [p[0] * s, p[1] * s, p[2] * s];
+        }
+    }
+    let glow = box_blur(&box_blur(&bright, radius), radius);
+    let mut out = img.clone();
+    for i in 0..out.pixels.len() {
+        for k in 0..3 {
+            out.pixels[i][k] += glow.pixels[i][k] * strength;
+        }
+    }
+    out
+}
+
 fn box_blur(img: &Image, radius: usize) -> Image {
     if radius == 0 { return img.clone(); }
     let (w, h) = (img.width, img.height);
@@ -743,23 +766,10 @@ impl CompGraph {
             }
             CompNodeKind::Glare { input, threshold, strength, radius } => {
                 let ci = self.eval(input, scene, grease, stack)?;
-                let mut bright = Image::new(ci.img.width, ci.img.height,
-                                            [0.0; 3]);
-                for (i, p) in ci.img.pixels.iter().enumerate() {
-                    let l = (p[0] + p[1] + p[2]) / 3.0;
-                    if l > *threshold {
-                        let s = (l - threshold) / l.max(1e-6);
-                        bright.pixels[i] = [p[0] * s, p[1] * s, p[2] * s];
-                    }
-                }
-                let glow = box_blur(&box_blur(&bright, *radius), *radius);
-                let mut img = ci.img.clone();
-                for i in 0..img.pixels.len() {
-                    for k in 0..3 {
-                        img.pixels[i][k] += glow.pixels[i][k] * strength;
-                    }
-                }
-                CompImage { img, alpha: ci.alpha }
+                CompImage {
+                    img: apply_glare(&ci.img, *threshold, *strength,
+                                     *radius),
+                    alpha: ci.alpha }
             }
             CompNodeKind::ColorBalance { input, lift, gamma, gain } => {
                 let ci = self.eval(input, scene, grease, stack)?;

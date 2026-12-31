@@ -32,7 +32,7 @@ fn scene_panel(panel: f64, emission: f64) -> Scene {
     scene.objects.push(panel_obj);
     scene.camera = Camera { position: [0.0, -6.5, 3.4],
                             target: [0.0, 0.3, 0.4],
-                            up: [0.0, 0.0, 1.0], fov_deg: 50.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 50.0, ..Camera::default() };
     scene
 }
 
@@ -168,7 +168,7 @@ fn scene_caustic(bola: Object) -> Scene {
     scene.lights.push(sun);
     scene.camera = Camera { position: [4.5, -6.0, 3.6],
                             target: [0.0, 0.0, 0.7],
-                            up: [0.0, 0.0, 1.0], fov_deg: 50.0 };
+                            up: [0.0, 0.0, 1.0], fov_deg: 50.0, ..Camera::default() };
     scene
 }
 

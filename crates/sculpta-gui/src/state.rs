@@ -488,6 +488,48 @@ impl GuiState {
         )
     }
 
+    /// Kekuatan subsurface scattering objek terpilih (0..1).
+    pub fn set_sss(&mut self, strength: f64) -> Result<(), String> {
+        let name = self.selected_name()?;
+        let tag = format!("sss:{name}");
+        self.apply_coalesced(
+            &tag,
+            &format!("material {name} sss {}",
+                     fmt(strength.clamp(0.0, 1.0))),
+        )
+    }
+
+    /// Material unlit (warna rata kartun) objek terpilih.
+    pub fn set_unlit(&mut self, on: bool) -> Result<(), String> {
+        let name = self.selected_name()?;
+        self.apply_line(&format!("unlit {name} {}",
+                                 if on { "on" } else { "off" }))
+    }
+
+    /// Billboard (selalu menghadap kamera) objek terpilih.
+    pub fn set_billboard(&mut self, on: bool)
+        -> Result<(), String> {
+        let name = self.selected_name()?;
+        self.apply_line(&format!("billboard {name} {}",
+                                 if on { "on" } else { "off" }))
+    }
+
+    /// Bukaan lensa depth of field kamera (radius, 0 = pinhole).
+    /// Posisi/look/fov kamera scene dipertahankan; fokus otomatis
+    /// ke target (viewport orbit menimpa posisi saat menggambar,
+    /// aperture/fokus dari scene tetap dipakai raster DOF).
+    pub fn set_aperture(&mut self, aperture: f64) -> Result<(), String> {
+        let cam = self.scene.camera.clone();
+        self.apply_coalesced(
+            "aperture",
+            &format!(
+                "camera {} look {} fov {} focus {} aperture {}",
+                fmt3(cam.position), fmt3(cam.target),
+                fmt(cam.fov_deg), fmt(cam.focus_distance),
+                fmt(aperture.clamp(0.0, 1.0))),
+        )
+    }
+
     /// Putar objek terpilih sebesar `deg` derajat (delta, per sumbu).
     pub fn rotate_selected(&mut self, deg: [f64; 3]) -> Result<(), String> {
         let name = self.selected_name()?;

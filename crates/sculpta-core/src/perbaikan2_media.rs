@@ -1857,6 +1857,68 @@ pub fn text_ttf_mesh(
     Ok(mesh)
 }
 
+/// Rasterisasi satu baris teks TTF jadi mask cakupan (coverage
+/// 0..1) untuk subtitle: `(lebar, tinggi, mask baris dari atas)`.
+/// `px_height` = ukuran em piksel. Fill even-odd atas kontur
+/// outline yang di-flatten, supersample 2x2 per piksel.
+/// Baseline di ascender dari atas; descender ikut terpotong
+/// bila melebihi kotak ascender-descender.
+pub fn rasterize_text_ttf(font_bytes: &[u8], text: &str,
+                          px_height: f64)
+    -> Result<(usize, usize, Vec<f64>), String> {
+    if !px_height.is_finite() || px_height <= 0.0 {
+        return Err(format!("px_height harus positif, dapat {}",
+                           px_height));
+    }
+    let font = Font::parse(font_bytes)?;
+    let scale = px_height / font.units_per_em;
+    let tol = font.units_per_em * 0.0012;
+    // Kumpulkan poligon semua glyph dalam koordinat piksel
+    // (x kanan, y atas dari baseline).
+    let mut polys: Vec<Vec<Pt>> = Vec::new();
+    let mut pen_x = 0.0f64;
+    for ch in text.chars() {
+        if ch == '\t' {
+            pen_x += px_height * 0.25 * 4.0;
+            continue;
+        }
+        let gid = font.cmap.lookup(ch as u32)
+            .filter(|&g| g < font.num_glyphs).unwrap_or(0);
+        for contour in font.outline(gid, 0, &mut Vec::new())? {
+            let placed: Vec<(Pt, bool)> = contour.iter()
+                .map(|&(p, on)| ([
+                    pen_x + p[0] * scale, p[1] * scale], on))
+                .collect();
+            let poly = flatten_contour(&placed, tol * scale);
+            if poly.len() >= 3 { polys.push(poly); }
+        }
+        pen_x += font.advance(gid) * scale;
+    }
+    let width = (pen_x.ceil() as usize).max(1);
+    let asc = font.ascender * scale;
+    let height = (((font.ascender - font.descender) * scale)
+        .ceil() as usize).max(1);
+    let mut mask = vec![0.0; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let mut cover = 0.0;
+            for sy in 0..2 { for sx in 0..2 {
+                // Titik sampel: y piksel dari atas -> koordinat
+                // font (baseline asc dari atas).
+                let p = [x as f64 + 0.25 + 0.5 * sx as f64,
+                         asc - (y as f64 + 0.25 + 0.5 * sy as f64)];
+                let mut inside = false;
+                for poly in &polys {
+                    if point_in_polygon(p, poly) { inside = !inside; }
+                }
+                if inside { cover += 0.25; }
+            } }
+            mask[y * width + x] = cover;
+        }
+    }
+    Ok((width, height, mask))
+}
+
 // ============================================================ GSUB/GPOS
 //
 // Perbaikan putaran 4: shaping dasar OpenType dari tabel font

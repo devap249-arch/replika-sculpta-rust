@@ -2099,6 +2099,26 @@ fn f4_texture_png(o: &Object) -> Option<(String, Vec<u8>, usize, usize)> {
             }
             (w, h, rgb)
         }
+        Texture::ImageAlpha { width, height, pixels, scale } => {
+            // RGB di-bake seperti Image; alpha ditanam terpisah
+            // di bawah sebagai PNG RGBA.
+            if *width == 0 || *height == 0
+                || pixels.len() < width * height {
+                return None;
+            }
+            let rep = scale.round().clamp(1.0, 4.0) as usize;
+            let (w, h) = (width * rep, height * rep);
+            let mut rgb = Vec::with_capacity(w * h * 3);
+            for row in 0..h {
+                for col in 0..w {
+                    let p = pixels[(row % height) * width
+                                   + (col % width)];
+                    rgb.extend_from_slice(&[f4_srgb_byte(p[0]),
+                        f4_srgb_byte(p[1]), f4_srgb_byte(p[2])]);
+                }
+            }
+            (w, h, rgb)
+        }
         Texture::Checker { scale, color2 } => {
             let (w, h) = (128usize, 128usize);
             let cells = scale.round().clamp(1.0, 32.0) as usize;
@@ -2133,7 +2153,24 @@ fn f4_texture_png(o: &Object) -> Option<(String, Vec<u8>, usize, usize)> {
             (w, h, rgb)
         }
     };
-    let png = crate::render::encode_png(w, h, &rgb);
+    let png = match &o.texture {
+        Texture::ImageAlpha { width, height, pixels, scale } => {
+            let rep = scale.round().clamp(1.0, 4.0) as usize;
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for row in 0..h {
+                for col in 0..w {
+                    let i = (row * w + col) * 3;
+                    rgba.extend_from_slice(&rgb[i..i + 3]);
+                    let _ = rep;
+                    let p = pixels[(row % height) * width
+                                   + (col % width)];
+                    rgba.push((p[3].clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+            }
+            crate::render::encode_png_rgba(w, h, &rgba)
+        }
+        _ => crate::render::encode_png(w, h, &rgb),
+    };
     Some((format!("{}_texture.png", o.name), png, w, h))
 }
 

@@ -223,6 +223,10 @@ pub struct Animation {
     /// (objek, tulang, bobot per vertex)
     pub weights: Vec<(String, String, Vec<f64>)>,
     pub shape_keys: Vec<ShapeKeySet>,
+    /// Keyframe ganti tekstur: (objek, frame, tekstur). Berlaku
+    /// step: tekstur key terakhir pada/sebelum frame dipakai
+    /// (ekspresi/kedip/gerak mulut karakter 2D).
+    pub texture_keys: Vec<(String, f64, crate::mesh::Texture)>,
 }
 
 impl Default for Animation {
@@ -230,7 +234,7 @@ impl Default for Animation {
         Animation { tracks: vec![], frame_start: 1.0, frame_end: 60.0,
                     fps: 24.0, loop_mode: LoopMode::Once,
                     parents: vec![], bones: vec![], weights: vec![],
-                    shape_keys: vec![] }
+                    shape_keys: vec![], texture_keys: vec![] }
     }
 }
 
@@ -319,6 +323,29 @@ impl Animation {
         self.tracks.iter().all(|t| t.keys.is_empty())
             && self.parents.is_empty() && self.bones.is_empty()
             && self.shape_keys.is_empty()
+            && self.texture_keys.is_empty()
+    }
+    /// Sisipkan/ganti keyframe tekstur objek pada frame.
+    pub fn set_texture_key(&mut self, object: &str, frame: f64,
+                           texture: crate::mesh::Texture) {
+        if let Some(e) = self.texture_keys.iter_mut()
+            .find(|(o, f, _)| o == object && (*f - frame).abs() < 1e-9) {
+            e.2 = texture;
+        } else {
+            self.texture_keys.push(
+                (object.to_string(), frame, texture));
+        }
+    }
+    /// Tekstur keyframe berlaku pada frame (step, key terakhir
+    /// pada/sebelum frame), None bila belum ada key.
+    pub fn texture_at(&self, object: &str, frame: f64)
+        -> Option<&crate::mesh::Texture> {
+        let f = self.wrap_frame(frame);
+        self.texture_keys.iter()
+            .filter(|(o, kf, _)| o == object && *kf <= f + 1e-9)
+            .max_by(|a, b| a.1.partial_cmp(&b.1)
+                    .unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(_, _, t)| t)
     }
 }
 
@@ -632,6 +659,9 @@ pub fn evaluate(scene: &Scene, frame: f64) -> Scene {
         let m = object_world_matrix(scene, &obj.name, f, 0);
         for v in &mut verts { *v = mat_apply(&m, *v); }
         obj.mesh.vertices = verts;
+        if let Some(tex) = anim.texture_at(&obj.name, f) {
+            obj.texture = tex.clone();
+        }
     }
     if let Some(p) = anim.sample3("camera", "loc", f) {
         out.camera.position = p;
