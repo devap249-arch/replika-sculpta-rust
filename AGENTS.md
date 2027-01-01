@@ -36,6 +36,10 @@ Binary CLI sekitar 2,5 MB, tanpa API key.
 4. Render dan animasi juga dari perintah teks (kamera, lampu, material,
    `renderanim ... mp4 ...`); daftar perintah lengkap ada di README.md,
    contoh siap jalan di folder `examples/` (14 file `.sculpt`).
+   Khusus `examples/karakter2d.sculpt`: PNG karakternya tidak ikut
+   di repo — jalankan `python3 tools-buat-karakter.py` dulu dari
+   root repo (butuh Pillow) untuk membuat
+   `examples/karakter-senyum/kedip/mulut.png`, baru contohnya jalan.
 
 ## Status jujur
 

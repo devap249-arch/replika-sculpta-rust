@@ -1,6 +1,10 @@
 # Demo karakter 2D di adegan 3D senja:
 # PNG alpha + unlit + billboard + ganti ekspresi per frame +
 # subtitle .srt + bloom lampu + kabut jarak + DOF + loop.
+# PENTING: PNG karakter (karakter-senyum/kedip/mulut.png) tidak
+# ikut di repo — buat dulu dari root repo:
+#   python3 tools-buat-karakter.py   (butuh Pillow: pip install pillow)
+# baru jalankan contoh ini.
 background 0.16 0.12 0.28
 plane tanah 40 40
 color tanah 0.24 0.20 0.18

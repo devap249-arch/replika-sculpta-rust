@@ -138,7 +138,9 @@ Contoh: `examples/demo-dof.sculpt`, `examples/demo-sss.sculpt`
 SSS per objek + slider Bukaan kamera di panel properti.
 
 **Karakter 2D di adegan 3D** (`crates/sculpta-core/src/karakter2d.rs`,
-contoh `examples/karakter2d.sculpt` -> `out/karakter2d.mp4`):
+contoh `examples/karakter2d.sculpt` -> `out/karakter2d.mp4`;
+PNG karakternya tidak ikut di repo, buat dulu dari root repo
+dengan `python3 tools-buat-karakter.py` — butuh Pillow):
 `sprite` = bidang tegak bertekstur PNG alpha (bagian transparan
 tembus di raster + path tracer, bayangan mengikuti bentuk alpha
 di shadow map dan shadow ray; cutout `alphacutoff`, bukan blend
